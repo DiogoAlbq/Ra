@@ -51,3 +51,17 @@ pub fn environment_check(name: &str, variable: &str) -> Check {
         detail: value.unwrap_or_else(|| format!("{variable} is unset")),
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_returns_unable_to_determine() {
+        let c = unavailable("nvidia-smi", "not installed");
+        assert_eq!(c.name, "nvidia-smi");
+        assert_eq!(c.status, Status::UnableToDetermine);
+        assert_eq!(c.detail, "not installed");
+    }
+}

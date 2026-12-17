@@ -9,3 +9,16 @@ pub fn inspect(path: impl Into<String>) -> PrefixInfo {
     let exists = std::path::Path::new(&path).is_dir();
     PrefixInfo { path, exists }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_missing_path_returns_false() {
+        let info = inspect("/nonexistent/proton/prefix/path");
+        assert!(!info.exists);
+        assert_eq!(info.path, "/nonexistent/proton/prefix/path");
+    }
+}

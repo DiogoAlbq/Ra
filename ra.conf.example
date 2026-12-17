@@ -1,0 +1,58 @@
+# Ra configuration file
+# Install path: ~/.config/ra/ra.conf
+#
+# Syntax: KEY="value" or KEY='value'
+# Values containing $ ` ; | & < > ( ) \ are rejected.
+
+# Default profile applied when no CLI flags, alias, or AppID override matches.
+# Examples: "auto", "performance", "balanced", "quality", "competitive", "ray-tracing", "auto,-rt"
+RA_DEFAULT_PROFILES="auto"
+
+# GPU vendor detection override for hybrid systems (auto | nvidia | amd | intel).
+# RA_GPU_VENDOR="auto"
+
+# Per-game overrides (RA_APP_<SteamAppId>="profiles")
+# Manage with: ra set <appid> <profiles>
+# RA_APP_1091500="ultra"           # Cyberpunk 2077
+# RA_APP_1245620="dlss,rt,perf"    # Elden Ring
+# RA_APP_292030="competitive"      # The Witcher 3
+# RA_APP_1174180="auto,-rt"        # Red Dead Redemption 2
+
+# Symlink aliases (RA_ALIAS_<name>="profiles")
+# Manage with: ra alias set <name> <profiles> | ra link <name>
+RA_ALIAS_ultra="ultra"
+RA_ALIAS_full="full"
+RA_ALIAS_competitive="competitive"
+RA_ALIAS_no-rt="auto,-rt"
+RA_ALIAS_battery="perf"
+
+# Custom profiles (RA_PROFILE_<name>="VAR1=val VAR2=val")
+# RA_PROFILE_mycustom="DXVK_HUD=fps PROTON_ENABLE_NVAPI=1"
+
+# Competitive games with anticheat (RA_COMPETITIVE_<appid>="1")
+# Built-in list covers CS2, Dota 2, TF2, Overwatch 2, Rust.
+# RA_COMPETITIVE_123456="1"
+
+# Profile used by 'auto' while discharging; NVIDIA-only variables are still vendor-filtered.
+RA_BATTERY_PROFILE="perf"
+
+# DLSS preset / NGX library directory (used when 'dlss' profile is active).
+# RA_DLSS_PRESET="latest"             # preset_a..f | preset_j | preset_k | transformer | latest | raw DRS string
+# RA_NGX_LIB_DIR="/usr/lib/nvidia/wine"
+
+# Performance & system overlay (auto | mangohud | native | off).
+# MangoHud's built-in preset includes FPS/frametime, CPU/GPU, RAM/VRAM, graphs and hotkeys.
+# RA_OVERLAY="auto"
+
+# Mouse-fix behavior and Gamescope settings. Defaults shown.
+# RA_MOUSE_FIX_MODE="gamescope"       # gamescope | wayland (PROTON_ENABLE_WAYLAND=1, no gamescope)
+# RA_GAMESCOPE_MODE="fullscreen"      # fullscreen | borderless | windowed
+# RA_GAMESCOPE_SCALE="none"           # none | integer | stretch | fsr | nis
+# RA_GAMESCOPE_OUTPUT="2560x1440"     # monitor size; detected if unset
+# RA_GAMESCOPE_GAME="2560x1440"       # game render size; omitted if unset
+# RA_GAMESCOPE_SENSITIVITY="1.0"      # mouse sensitivity multiplier (-s)
+# RA_GAMESCOPE_FPS="144"              # nested refresh rate limit (-r)
+# RA_GAMESCOPE_UNFOCUSED_FPS="30"     # unfocused refresh rate limit (-o)
+# RA_GAMESCOPE_ADAPTIVE_SYNC="0"      # 1 to enable VRR (--adaptive-sync)
+# RA_GAMESCOPE_HDR="0"                # 1 to enable HDR (--hdr-enabled)
+# RA_GAMESCOPE_MANGOHUD="0"           # 1 to enable MangoHud (--mangoapp)

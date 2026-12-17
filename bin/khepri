@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sample() {
+  if ! command -v nvidia-smi >/dev/null 2>&1; then echo 'telemetry: unavailable (nvidia-smi missing)'; return 0; fi
+  nvidia-smi --query-gpu=name,driver_version,utilization.gpu,temperature.gpu,power.draw,memory.used,memory.total,fan.speed,clocks_throttle_reasons.active --format=csv,noheader,nounits 2>/dev/null || echo 'telemetry: unavailable (nvidia-smi query failed)'
+}
+case "${1:-sample}" in
+  sample) sample ;;
+  monitor)
+    interval="${2:-1}"
+    [[ "$interval" =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo 'Usage: khepri monitor [seconds]' >&2; exit 2; }
+    while :; do clear 2>/dev/null || true; date -u; sample; sleep "$interval"; done
+    ;;
+  *) echo 'Usage: khepri {sample|monitor [seconds]}' >&2; exit 2 ;;
+esac

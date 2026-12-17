@@ -1,0 +1,8 @@
+[package]
+name = "ra-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ra_control"

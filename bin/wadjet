@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage() { printf 'Usage: wadjet check <executable> [--prefix DIR] [--library DIR]\n' >&2; exit 2; }
+[[ "${1:-}" == check && $# -ge 2 ]] || usage
+shift; executable="$1"; shift; prefix=""; library=""
+while (($#)); do
+  case "$1" in
+    --prefix) shift; [[ $# -gt 0 ]] || usage; prefix="$1" ;;
+    --library) shift; [[ $# -gt 0 ]] || usage; library="$1" ;;
+    *) usage ;;
+  esac
+  shift
+done
+status=0
+if [[ -x "$executable" ]]; then echo "executable: Supported ($executable)"; else echo "executable: Missing ($executable)"; status=1; fi
+if [[ -n "$prefix" ]]; then
+  if [[ -d "$prefix" && -d "$prefix/drive_c" ]]; then echo "prefix: Supported ($prefix)"; else echo "prefix: Unsupported or corrupt ($prefix)"; status=1; fi
+else echo 'prefix: Unable to determine (not supplied)'; fi
+if [[ -n "$library" ]]; then
+  if findmnt -T "$library" >/dev/null 2>&1; then echo "library: Available ($library)"; else echo "library: Missing or unmounted ($library)"; status=1; fi
+else echo 'library: Unable to determine (not supplied)'; fi
+exit "$status"

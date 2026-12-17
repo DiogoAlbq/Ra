@@ -1,0 +1,22 @@
+# Backups and archives
+backup/
+*.zip
+*.tar.gz
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Logs and temp files
+*.log
+*.tmp
+*.lock
+!/ra-overlay-rs/Cargo.lock
+!/Cargo.lock
+!/overlay/Cargo.lock
+/ra-overlay-rs/target/
+
+target/

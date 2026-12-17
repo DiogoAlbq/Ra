@@ -1,0 +1,2796 @@
+#!/usr/bin/env bash
+# ra - Steam launch option wrapper for Linux gaming
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+set -euo pipefail
+
+readonly RA_VERSION="0.1.0"
+
+readonly CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ra"
+readonly CONFIG_FILE="$CONFIG_DIR/ra.conf"
+readonly LEGACY_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/helios/helios.conf"
+readonly CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ra"
+
+readonly -a CONFIG_KEY_PREFIXES=(
+    "HELIOS_DEFAULT_PROFILES"
+    "HELIOS_APP_"
+    "HELIOS_ALIAS_"
+    "HELIOS_PROFILE_"
+    "HELIOS_BATTERY_PROFILE"
+    "HELIOS_COMPETITIVE_"
+    "RA_DEFAULT_PROFILES"
+    "RA_APP_"
+    "RA_ALIAS_"
+    "RA_PROFILE_"
+    "RA_BATTERY_PROFILE"
+    "RA_COMPETITIVE_"
+    "RA_GAMESCOPE_"
+    "RA_MOUSE_FIX_"
+    "RA_DLSS_PRESET"
+    "RA_NGX_LIB_DIR"
+    "RA_GPU_VENDOR"
+    "RA_OVERLAY"
+)
+
+declare -A PROFILE_VARS=(
+    [rt]="VKD3D_CONFIG=dxr"
+    [dlss]="PROTON_FORCE_NVAPI=1 PROTON_ENABLE_NVAPI=1 DXVK_ENABLE_NVAPI=1 PROTON_HIDE_NVIDIA_GPU=0"
+    [perf]="__GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_PATH=${CACHE_DIR}/gl-shader-cache"
+    [fsync]="PROTON_NO_ESYNC=0 PROTON_NO_FSYNC=0"
+    [latency]="__GL_MaxFramesAllowed=1 __GL_SYNC_TO_VBLANK=0"
+    [ngx]="PROTON_ENABLE_NGX_UPDATER=1"
+    [dlss_upgrade]="PROTON_DLSS_UPGRADE=1"
+    [gplasync]="DXVK_GPLASYNC=1"
+    [cache_size]="__GL_SHADER_DISK_CACHE_SIZE=10737418240"
+    [cache_skip_cleanup]="__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1"
+    [vkd3d_cache]="VKD3D_SHADER_CACHE_PATH=${CACHE_DIR}/vkd3d-shader-cache"
+    [vkd3d_latency]="VKD3D_SWAPCHAIN_LATENCY_FRAMES=1"
+)
+
+declare -A META_PROFILES=(
+    [full]="dlss,rt,perf,fsync"
+    [competitive]="perf,latency"
+    [performance]="perf,fsync"
+    [balanced]="dlss,rt,perf,fsync"
+    [ray-tracing]="dlss,rt,perf,fsync,latency,ngx,dlss_upgrade,gplasync,cache_size,cache_skip_cleanup,vkd3d_cache,vkd3d_latency"
+)
+
+declare -A CUSTOM_PROFILES=()
+declare -A CONFIG=()
+
+readonly -a BASE_PROFILES=(
+    rt dlss perf fsync latency
+    ngx dlss_upgrade gplasync
+    cache_size cache_skip_cleanup
+    vkd3d_cache vkd3d_latency
+)
+
+# Profiles blocked on games with kernel anticheat unless --unsafe is passed.
+readonly -a UNSAFE_PROFILES=(
+    rt
+    dlss
+    ngx
+    dlss_upgrade
+    gplasync
+    vkd3d_cache
+    vkd3d_latency
+)
+
+# Built-in Steam AppIDs for competitive games that run on Linux.
+declare -A BUILTIN_COMPETITIVE_APPS=(
+    [730]="1"       # Counter-Strike 2
+    [570]="1"       # Dota 2
+    [440]="1"       # Team Fortress 2
+    [2357570]="1"   # Overwatch 2
+    [252490]="1"    # Rust
+)
+
+if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+    readonly C_RESET=$'\033[0m'
+    readonly C_RED=$'\033[31m'
+    readonly C_YELLOW=$'\033[33m'
+    readonly C_BLUE=$'\033[34m'
+    readonly C_CYAN=$'\033[36m'
+else
+    readonly C_RESET="" C_RED="" C_YELLOW="" C_BLUE="" C_CYAN=""
+fi
+
+VERBOSE=false
+DRY_RUN=false
+UNSAFE_MODE=false
+MOUSE_FIX=false
+MOUSE_FIX_MODE_OVERRIDE=""
+GS_MODE_OVERRIDE=""
+GS_SCALE_OVERRIDE=""
+GS_OUTPUT_OVERRIDE=""
+GS_GAME_OVERRIDE=""
+GS_SENS_OVERRIDE=""
+GS_FPS_OVERRIDE=""
+GS_UNFOCUSED_FPS_OVERRIDE=""
+GS_VRR_OVERRIDE=""
+GS_HDR_OVERRIDE=""
+GS_MANGOHUD_OVERRIDE=""
+OVERLAY_MODE=""
+CONFIG_OVERRIDE=""
+GAME_COMMAND=()
+WRAPPER_ARGS=()
+REMAINING_ARGS=()
+PROFILE_VARS_RESULT=()
+
+log_info() {
+    printf '%s[ra]%s %s\n' "$C_BLUE" "$C_RESET" "$*" >&2
+}
+
+log_warn() {
+    printf '%s[ra][warn]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2
+}
+
+warn_deprecated() {
+    log_warn "'$1' is deprecated and will be removed; use 'ra $2'"
+}
+
+log_error() {
+    printf '%s[ra][error]%s %s\n' "$C_RED" "$C_RESET" "$*" >&2
+}
+
+log_verbose() {
+    if $VERBOSE; then
+        printf '%s[ra]%s %s\n' "$C_CYAN" "$C_RESET" "$*" >&2
+    fi
+}
+
+die() {
+    log_error "$*"
+    exit 1
+}
+
+trim_ws() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+# Config parser (line-by-line, never uses source/eval)
+
+validate_config_value() {
+    local val="$1"
+    if [[ "$val" =~ [\$\`\;\|\&\<\>\(\)\\] ]] \
+        || [[ "$val" == *'"'* || "$val" == *"'"* || "$val" == *$'\n'* ]]; then
+        return 1
+    fi
+    return 0
+}
+
+parse_config_line_into() {
+    local line="$1"
+    local -n target_array="$2"
+    local key="" val=""
+
+    line=$(trim_ws "$line")
+    [[ -z "$line" || "${line:0:1}" == "#" ]] && return 0
+
+    local in_single=0 in_double=0
+    local eq_pos=-1
+    local i ch
+    for ((i=0; i<${#line}; i++)); do
+        ch="${line:i:1}"
+        if [[ "$ch" == "'" && $in_double -eq 0 ]]; then
+            in_single=$((1 - in_single))
+        elif [[ "$ch" == '"' && $in_single -eq 0 ]]; then
+            in_double=$((1 - in_double))
+        elif [[ "$ch" == "=" && $in_single -eq 0 && $in_double -eq 0 ]]; then
+            eq_pos=$i
+            break
+        fi
+    done
+
+    if [[ $eq_pos -eq -1 ]]; then
+        log_warn "Config: malformed line ignored: $line"
+        return 0
+    fi
+
+    key=$(trim_ws "${line:0:eq_pos}")
+    val=$(trim_ws "${line:eq_pos+1}")
+
+    # Strip inline comments outside quotes before unquoting
+    local in_s=0 in_d=0
+    for ((i=0; i<${#val}; i++)); do
+        ch="${val:i:1}"
+        if [[ "$ch" == "'" && $in_d -eq 0 ]]; then
+            in_s=$((1 - in_s))
+        elif [[ "$ch" == '"' && $in_s -eq 0 ]]; then
+            in_d=$((1 - in_d))
+        elif [[ "$ch" == "#" && $in_s -eq 0 && $in_d -eq 0 ]]; then
+            val=$(trim_ws "${val:0:i}")
+            break
+        fi
+    done
+    if [[ $in_s -ne 0 || $in_d -ne 0 ]]; then
+        log_warn "Config: unbalanced quotes; line ignored: $line"
+        return 0
+    fi
+
+    if [[ "${val:0:1}" == '"' && "${val: -1}" == '"' && ${#val} -ge 2 ]]; then
+        val="${val:1:-1}"
+    elif [[ "${val:0:1}" == "'" && "${val: -1}" == "'" && ${#val} -ge 2 ]]; then
+        val="${val:1:-1}"
+    fi
+
+    if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]; then
+        log_warn "Config: rejected invalid key '$key'"
+        return 0
+    fi
+
+    local valid_key=false prefix
+    for prefix in "${CONFIG_KEY_PREFIXES[@]}"; do
+        if [[ "$key" == "$prefix" || "$key" == "$prefix"* ]]; then
+            valid_key=true
+            break
+        fi
+    done
+    [[ "$valid_key" == false ]] && return 0
+
+    if ! validate_config_value "$val"; then
+        log_warn "Config: rejected value with shell metacharacters for key '$key'"
+        return 0
+    fi
+
+    target_array["$key"]="$val"
+}
+
+parse_config_file_into() {
+    local config_path="$1"
+    local array_name="$2"
+    [[ -f "$config_path" ]] || return 0
+
+    local -A raw=()
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        parse_config_line_into "$line" raw
+    done < "$config_path"
+
+    local -n target="$array_name"
+    local key new_key suffix
+    for key in "${!raw[@]}"; do
+        if [[ "$key" == RA_* ]]; then
+            if [[ "$key" == RA_PROFILE_* ]]; then
+                new_key="RA_PROFILE_${key#RA_PROFILE_}"
+                if [[ ! -v "target[$new_key]" ]]; then
+                    target["$new_key"]="${raw[$key]}"
+                fi
+            else
+                target["$key"]="${raw[$key]}"
+            fi
+        fi
+    done
+    for key in "${!raw[@]}"; do
+        if [[ "$key" == RA_* ]]; then
+            suffix="${key#RA_}"
+            if [[ "$suffix" == PROFILE_* ]]; then
+                new_key="RA_PROFILE_${suffix#PROFILE_}"
+            else
+                new_key="RA_${suffix}"
+            fi
+            if [[ ! -v "target[$new_key]" ]]; then
+                target["$new_key"]="${raw[$key]}"
+            fi
+        fi
+    done
+    for key in "${!raw[@]}"; do
+        if [[ "$key" == HELIOS_* ]]; then
+            suffix="${key#HELIOS_}"
+            if [[ "$suffix" == PROFILE_* ]]; then
+                new_key="RA_PROFILE_${suffix#PROFILE_}"
+            else
+                new_key="RA_${suffix}"
+            fi
+            if [[ ! -v "target[$new_key]" ]]; then
+                target["$new_key"]="${raw[$key]}"
+            fi
+        fi
+    done
+}
+
+load_config() {
+    local config_path="${1:-$CONFIG_FILE}"
+    CONFIG=()
+    CUSTOM_PROFILES=()
+
+    [[ -f "$config_path" ]] || return 0
+
+    parse_config_file_into "$config_path" CONFIG
+
+    local key
+    for key in "${!CONFIG[@]}"; do
+        if [[ "$key" == RA_PROFILE_* ]]; then
+            CUSTOM_PROFILES["${key#RA_PROFILE_}"]="${CONFIG[$key]}"
+        fi
+    done
+}
+
+_write_config_unlocked() {
+    local config_path="$1"
+    shift
+    local -a lines=("$@")
+
+    local tmp
+    tmp=$(mktemp "${config_path}.XXXXXX") || {
+        die "Failed to create temp config"
+    }
+    [[ -f "$config_path" ]] && chmod --reference="$config_path" "$tmp" 2>/dev/null || true
+
+    local line
+    for line in "${lines[@]}"; do
+        printf '%s\n' "$line" >> "$tmp"
+    done
+
+    mv -f "$tmp" "$config_path" || {
+        rm -f "$tmp" 2>/dev/null || true
+        die "Failed to write config"
+    }
+}
+
+_write_config_locked() {
+    local config_path="$1"
+    shift
+    local lock_file="${config_path}.lock"
+
+    mkdir -p "$(dirname "$config_path")" 2>/dev/null || true
+    exec 9<>"$lock_file"
+    flock -x 9
+    _write_config_unlocked "$config_path" "$@"
+
+    flock -u 9
+    exec 9<&-
+}
+
+write_config_atomic() {
+    _write_config_locked "$@"
+}
+
+config_line_key() {
+    local line="$1" t
+    t=$(trim_ws "$line")
+    [[ -z "$t" || "${t:0:1}" == "#" ]] && return 0
+    [[ "$t" == *=* ]] || return 0
+    t="${t%%=*}"
+    trim_ws "$t"
+}
+
+# Edits only the lines for one key under an exclusive lock.
+# Comments, unknown lines and other keys are kept byte-for-byte.
+# An empty value deletes the key.
+config_edit_key() {
+    local key="$1" value="$2" path="$3"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || die "Invalid config key: $key"
+    [[ -z "$value" ]] || validate_config_value "$value" || die "Invalid config value for $key"
+    if [[ ! -f "$path" && "$path" == "$CONFIG_FILE" && -f "$LEGACY_CONFIG_FILE" ]]; then
+        die "Found legacy config $LEGACY_CONFIG_FILE. Run 'ra migrate' before changing settings."
+    fi
+    if [[ ! -f "$path" && -z "$value" ]]; then
+        return 0
+    fi
+
+    local lock_file="${path}.lock"
+    mkdir -p "$(dirname "$path")" 2>/dev/null || true
+    exec 9<>"$lock_file"
+    flock -x 9
+
+    local -a out=()
+    local line lk done_flag=0
+    if [[ -f "$path" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            lk=$(config_line_key "$line")
+            if [[ -n "$lk" && "$lk" == "$key" ]]; then
+                if [[ -n "$value" && $done_flag -eq 0 ]]; then
+                    out+=("$key=\"$value\"")
+                    done_flag=1
+                fi
+                continue
+            fi
+            out+=("$line")
+        done < "$path"
+    fi
+    if [[ -n "$value" && $done_flag -eq 0 ]]; then
+        out+=("$key=\"$value\"")
+    fi
+
+    local tmp
+    tmp=$(mktemp "${path}.XXXXXX") || {
+        flock -u 9
+        exec 9<&-
+        die "Failed to create temp config"
+    }
+    [[ -f "$path" ]] && chmod --reference="$path" "$tmp" 2>/dev/null || true
+
+    for line in "${out[@]}"; do
+        printf '%s\n' "$line" >> "$tmp"
+    done
+
+    mv -f "$tmp" "$path" || {
+        rm -f "$tmp" 2>/dev/null || true
+        flock -u 9
+        exec 9<&-
+        die "Failed to write config"
+    }
+
+    flock -u 9
+    exec 9<&-
+}
+
+config_write_key() {
+    config_edit_key "$1" "$2" "${3:-$CONFIG_FILE}"
+}
+
+config_delete_key() {
+    config_edit_key "$1" "" "${2:-$CONFIG_FILE}"
+}
+
+# Profile specs: letters, digits, '_', '+', '-', ',' and spaces only.
+validate_profile_spec() {
+    local spec="$1"
+    local re='^[A-Za-z0-9_+, -]+$'
+    [[ -n "$spec" && "$spec" =~ $re ]] || return 1
+    validate_config_value "$spec"
+}
+
+
+# Hardware and Steam environment detection
+
+# Maps an NVIDIA GPU name to a tier. Rules are ordered; the first match wins.
+gpu_tier_from_name() {
+    local name="$1"
+    if [[ "$name" == *Blackwell* ]]; then echo "blackwell"; return 0; fi
+    if [[ "$name" == *Ada* ]]; then echo "ada"; return 0; fi
+    if [[ "$name" == *"Quadro RTX"* ]] || [[ "$name" == *"Titan RTX"* ]]; then echo "turing"; return 0; fi
+    if [[ "$name" =~ RTX\ A[0-9]{3,4} ]]; then echo "ampere"; return 0; fi
+    if [[ "$name" =~ RTX\ ([2-5])[0-9]{3} ]]; then
+        case "${BASH_REMATCH[1]}" in
+            5) echo "blackwell" ;;
+            4) echo "ada" ;;
+            3) echo "ampere" ;;
+            2) echo "turing" ;;
+        esac
+        return 0
+    fi
+    if [[ "$name" == *"RTX"* ]]; then echo "rtx_generic"; return 0; fi
+    if [[ "$name" =~ \ T(400|500|600|1000|1200|2000) ]]; then echo "turing"; return 0; fi
+    if [[ "$name" == *"GTX"* ]] || [[ "$name" == *"Quadro"* ]] || [[ "$name" =~ \ (GT|MX)[[:space:]0-9] ]]; then echo "pre_rtx"; return 0; fi
+    echo "none"
+}
+
+gpu_tier_rank() {
+    case "$1" in
+        blackwell) echo 6 ;;
+        ada) echo 5 ;;
+        ampere) echo 4 ;;
+        turing) echo 3 ;;
+        rtx_generic) echo 2 ;;
+        pre_rtx) echo 1 ;;
+        nvidia_generic) echo 1 ;;
+        *) echo 0 ;;
+    esac
+}
+
+gpu_vendor_from_tier() {
+    case "$1" in
+        blackwell|ada|ampere|turing|rtx_generic|pre_rtx|nvidia_generic) echo "nvidia" ;;
+        amd|intel) echo "$1" ;;
+        *) echo "unknown" ;;
+    esac
+}
+
+gpu_vendor_from_pci_id() {
+    case "${1,,}" in
+        0x10de|10de) echo "nvidia" ;;
+        0x1002|1002) echo "amd" ;;
+        0x8086|8086) echo "intel" ;;
+        *) echo "unknown" ;;
+    esac
+}
+
+nvidia_proc_gpu_names() {
+    local info_file gpu_name gpu_names=""
+    local proc_root="${RA_NVIDIA_PROC_DIR:-/proc/driver/nvidia}"
+    for info_file in "$proc_root"/gpus/*/information; do
+        [[ -r "$info_file" ]] || continue
+        gpu_name=$(awk -F: '$1 ~ /^[[:space:]]*Model[[:space:]]*$/ {
+            sub(/^[[:space:]]*/, "", $2)
+            sub(/[[:space:]]*$/, "", $2)
+            print $2
+            exit
+        }' "$info_file")
+        [[ -n "$gpu_name" ]] || continue
+        gpu_names+="${gpu_names:+$'\n'}$gpu_name"
+    done
+    echo "$gpu_names"
+}
+
+detect_nvidia_gpu_tier() {
+    local nvidia_smi_path="" gpu_names=""
+    nvidia_smi_path=$(command -v nvidia-smi 2>/dev/null || true)
+    if [[ -n "$nvidia_smi_path" ]]; then
+        gpu_names=$("$nvidia_smi_path" --query-gpu=name --format=csv,noheader 2>/dev/null || true)
+    fi
+
+    if [[ -z "$gpu_names" ]]; then
+        gpu_names=$(nvidia_proc_gpu_names)
+    fi
+
+    [[ -n "$gpu_names" ]] || { echo "none"; return 0; }
+
+    local best_tier="none" best_rank=0 line t r
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        log_verbose "Detected GPU: $line"
+        t=$(gpu_tier_from_name "$line")
+        r=$(gpu_tier_rank "$t")
+        if (( r > best_rank )); then
+            best_rank=$r
+            best_tier="$t"
+        fi
+    done <<< "$gpu_names"
+
+    echo "$best_tier"
+}
+
+detect_pci_gpu_vendor() {
+    local device class_file vendor_file class vendor
+    local found_nvidia=false found_amd=false found_intel=false
+    local pci_root="${RA_PCI_DEVICES_DIR:-/sys/bus/pci/devices}"
+    for device in "$pci_root"/*; do
+        class_file="$device/class"
+        vendor_file="$device/vendor"
+        [[ -r "$class_file" && -r "$vendor_file" ]] || continue
+        class=$(<"$class_file")
+        [[ "$class" == 0x03* ]] || continue
+        vendor=$(gpu_vendor_from_pci_id "$(<"$vendor_file")")
+        case "$vendor" in
+            nvidia) found_nvidia=true ;;
+            amd) found_amd=true ;;
+            intel) found_intel=true ;;
+        esac
+    done
+    if $found_nvidia; then
+        echo "nvidia"
+    elif $found_amd; then
+        echo "amd"
+    elif $found_intel; then
+        echo "intel"
+    else
+        echo "unknown"
+    fi
+}
+
+detect_gpu_tier() {
+    local vendor_override="${CONFIG[RA_GPU_VENDOR]:-auto}"
+    case "$vendor_override" in
+        auto) ;;
+        nvidia)
+            local nvidia_tier
+            nvidia_tier=$(detect_nvidia_gpu_tier)
+            echo "${nvidia_tier/none/nvidia_generic}"
+            return 0
+            ;;
+        amd|intel)
+            echo "$vendor_override"
+            return 0
+            ;;
+        *)
+            die "RA_GPU_VENDOR must be auto, nvidia, amd, or intel (got '$vendor_override')"
+            ;;
+    esac
+
+    local nvidia_tier
+    nvidia_tier=$(detect_nvidia_gpu_tier)
+    if [[ "$nvidia_tier" != "none" ]]; then
+        echo "$nvidia_tier"
+        return 0
+    fi
+    case "$(detect_pci_gpu_vendor)" in
+        nvidia) echo "nvidia_generic" ;;
+        amd) echo "amd" ;;
+        intel) echo "intel" ;;
+        *) echo "none" ;;
+    esac
+}
+
+is_battery_discharging() {
+    local supply type status
+    local power_supply_root="${RA_POWER_SUPPLY_DIR:-/sys/class/power_supply}"
+    for supply in "$power_supply_root"/*; do
+        [[ -f "$supply/type" ]] || continue
+        type=$(<"$supply/type")
+        [[ "$type" == "Battery" ]] || continue
+        IFS= read -r status < "$supply/status" 2>/dev/null || continue
+        [[ "$status" == "Discharging" ]] && return 0
+    done
+    return 1
+}
+
+detect_appid() {
+    local appid=""
+    if [[ -n "${SteamAppId:-}" ]]; then
+        appid="$SteamAppId"
+    elif [[ -n "${STEAM_APP_ID:-}" ]]; then
+        appid="$STEAM_APP_ID"
+    elif [[ -n "${STEAM_COMPAT_DATA_PATH:-}" ]]; then
+        if [[ "$STEAM_COMPAT_DATA_PATH" =~ .*compatdata/([0-9]+) ]]; then
+            appid="${BASH_REMATCH[1]}"
+        fi
+    fi
+    echo "$appid"
+}
+
+is_competitive_game() {
+    $UNSAFE_MODE && return 1
+
+    local appid
+    appid=$(detect_appid)
+    [[ -z "$appid" ]] && return 1
+
+    [[ -n "${BUILTIN_COMPETITIVE_APPS[$appid]:-}" ]] && return 0
+
+    local key="RA_COMPETITIVE_${appid}"
+    [[ -n "${CONFIG[$key]:-}" ]] && return 0
+
+    return 1
+}
+
+filter_unsafe_base_profiles() {
+    local expanded="$1"
+    is_competitive_game || { echo "$expanded"; return 0; }
+
+    log_warn "Competitive game detected (AppID: $(detect_appid)); filtering unsafe profiles"
+
+    local -a safe=()
+    local p u unsafe
+    for p in $expanded; do
+        unsafe=false
+        for u in "${UNSAFE_PROFILES[@]}"; do
+            if [[ "$u" == "$p" ]]; then
+                unsafe=true
+                break
+            fi
+        done
+        if $unsafe; then
+            log_warn "  Blocked profile '$p' (anticheat safety; pass --unsafe to override)"
+        else
+            safe+=("$p")
+        fi
+    done
+
+    echo "${safe[*]}"
+}
+
+# Profile composition and expansion
+
+is_base_profile() {
+    local p="$1" bp
+    for bp in "${BASE_PROFILES[@]}"; do
+        [[ "$bp" == "$p" ]] && return 0
+    done
+    [[ -n "${CUSTOM_PROFILES[$p]:-}" ]] && return 0
+    return 1
+}
+
+is_meta_profile() {
+    local p="$1"
+    [[ -n "${META_PROFILES[$p]:-}" ]]
+}
+
+expand_profile_token() {
+    local token="$1"
+    local gpu_tier="$2"
+    local battery_profile="${3:-}"
+
+    if [[ "$token" == "auto" ]]; then
+        if [[ -n "$battery_profile" ]] && is_battery_discharging; then
+            log_info "Battery discharging: applying battery profile '$battery_profile'"
+            expand_profiles "$battery_profile" "$gpu_tier" ""
+            return 0
+        fi
+        token="performance"
+    else
+        case "$token" in
+            minpf) token="performance" ;;
+            medpf) token="balanced" ;;
+            maxpf|ultra) token="quality" ;;
+            comp) token="competitive" ;;
+            re_engine) token="ray-tracing" ;;
+        esac
+    fi
+
+    if is_base_profile "$token"; then
+        echo "$token"
+        return 0
+    fi
+
+    if [[ "$token" == "quality" ]]; then
+        case "$gpu_tier" in
+            blackwell|ada)
+                echo "dlss rt perf fsync latency ngx dlss_upgrade gplasync cache_size cache_skip_cleanup vkd3d_cache vkd3d_latency"
+                ;;
+            ampere)
+                echo "dlss rt perf fsync latency gplasync cache_size cache_skip_cleanup vkd3d_cache vkd3d_latency"
+                ;;
+            turing)
+                echo "dlss rt perf fsync latency cache_size cache_skip_cleanup vkd3d_cache"
+                ;;
+            rtx_generic)
+                echo "dlss rt perf fsync latency cache_size cache_skip_cleanup vkd3d_cache vkd3d_latency"
+                ;;
+            pre_rtx)
+                echo "perf latency"
+                ;;
+            amd|intel)
+                echo "rt fsync gplasync vkd3d_cache vkd3d_latency"
+                ;;
+            nvidia_generic)
+                echo "dlss rt perf fsync latency gplasync vkd3d_cache vkd3d_latency"
+                ;;
+            none)
+                if [[ -n "$battery_profile" ]] && is_battery_discharging; then
+                    log_info "Battery discharging: applying battery profile '$battery_profile'"
+                    expand_profiles "$battery_profile" "$gpu_tier" ""
+                else
+                    echo ""
+                fi
+                ;;
+            *)
+                echo "perf fsync latency"
+                ;;
+        esac
+        return 0
+    fi
+
+    if is_meta_profile "$token"; then
+        if [[ "$gpu_tier" == "none" ]] && [[ "$token" == "full" || "$token" == "balanced" ]]; then
+            echo ""
+            return 0
+        fi
+        if [[ "$gpu_tier" == "amd" || "$gpu_tier" == "intel" ]] \
+            && [[ "$token" == "full" || "$token" == "balanced" ]]; then
+            echo "rt fsync"
+            return 0
+        fi
+        echo "${META_PROFILES[$token]//,/ }"
+        return 0
+    fi
+
+    log_warn "Unknown profile token: '$token' (ignored)"
+    echo ""
+}
+
+expand_profiles() {
+    local input="${1:-auto}"
+    local gpu_tier="${2:-$(detect_gpu_tier)}"
+    local battery_profile="${3:-${CONFIG[RA_BATTERY_PROFILE]:-}}"
+
+    local IFS=','
+    local -a tokens=()
+    read -r -a tokens <<< "$input"
+
+    local -A add_set=()
+    local -A remove_set=()
+    local token op profile expanded p
+
+    for token in "${tokens[@]}"; do
+        token=$(trim_ws "$token")
+        [[ -z "$token" ]] && continue
+
+        op="+"
+        profile="$token"
+        if [[ "${token:0:1}" == "+" ]]; then
+            profile="${token:1}"
+        elif [[ "${token:0:1}" == "-" ]]; then
+            op="-"
+            profile="${token:1}"
+        fi
+
+        if [[ "$op" == "+" ]]; then
+            expanded=$(expand_profile_token "$profile" "$gpu_tier" "$battery_profile")
+            local IFS=$' \t'
+            for p in $expanded; do
+                add_set["$p"]=1
+            done
+        else
+            if is_base_profile "$profile"; then
+                remove_set["$profile"]=1
+            else
+                log_warn "Removal '-${profile}' applies only to base profiles (ignored)"
+            fi
+        fi
+    done
+
+    for p in "${!remove_set[@]}"; do
+        unset 'add_set[$p]'
+    done
+
+    local -a result=()
+    for p in "${!add_set[@]}"; do
+        result+=("$p")
+    done
+
+    if (( ${#result[@]} > 0 )); then
+        local sorted
+        sorted=$(printf '%s\n' "${result[@]}" | sort)
+        local -a sorted_arr=()
+        mapfile -t sorted_arr <<< "$sorted"
+        echo "${sorted_arr[*]}"
+    else
+        echo ""
+    fi
+}
+
+profile_vars() {
+    local profiles="$1"
+    local gpu_tier="${2:-none}"
+    local gpu_vendor
+    gpu_vendor=$(gpu_vendor_from_tier "$gpu_tier")
+    PROFILE_VARS_RESULT=()
+
+    local p val kv token
+    local IFS=$' \t'
+    for p in $profiles; do
+        if [[ "$gpu_vendor" != "nvidia" ]]; then
+            case "$p" in
+                perf|latency|dlss|ngx|dlss_upgrade|cache_size|cache_skip_cleanup)
+                    log_verbose "Skipping NVIDIA-only profile '$p' for GPU vendor '$gpu_vendor'"
+                    continue
+                    ;;
+            esac
+        fi
+
+        val=""
+        if [[ -n "${PROFILE_VARS[$p]:-}" ]]; then
+            val="${PROFILE_VARS[$p]}"
+        elif [[ -n "${CUSTOM_PROFILES[$p]:-}" ]]; then
+            val="${CUSTOM_PROFILES[$p]}"
+        else
+            continue
+        fi
+
+        if [[ "$gpu_vendor" == "nvidia" && "$p" == "rt" ]]; then
+            val+=" VKD3D_FEATURE_LEVEL=12_2 PROTON_HIDE_NVIDIA_GPU=0"
+        fi
+
+        local -a profile_tokens=()
+        read -r -a profile_tokens <<< "$val"
+        local current_kv=""
+        for token in "${profile_tokens[@]}"; do
+            if [[ "$token" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                if [[ -n "$current_kv" ]]; then
+                    current_kv="${current_kv//\$\{CACHE_DIR\}/$CACHE_DIR}"
+                    current_kv="${current_kv//\$\{HOME\}/$HOME}"
+                    PROFILE_VARS_RESULT+=("$current_kv")
+                fi
+                current_kv="$token"
+            elif [[ -n "$current_kv" ]]; then
+                current_kv+=" $token"
+            else
+                die "Invalid custom profile '$p': expected NAME=value assignments"
+            fi
+        done
+        if [[ -n "$current_kv" ]]; then
+            current_kv="${current_kv//\$\{CACHE_DIR\}/$CACHE_DIR}"
+            current_kv="${current_kv//\$\{HOME\}/$HOME}"
+            PROFILE_VARS_RESULT+=("$current_kv")
+        fi
+    done
+}
+
+# Command line parsing
+
+parse_global_flags() {
+    REMAINING_ARGS=()
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --config)
+                [[ $# -lt 2 ]] && die "--config requires a path"
+                CONFIG_OVERRIDE="$2"
+                shift 2
+                ;;
+            --config=*)
+                CONFIG_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --verbose|-v)
+                VERBOSE=true
+                shift
+                ;;
+            --dry-run)
+                DRY_RUN=true
+                shift
+                ;;
+            --mouse-fix)
+                MOUSE_FIX=true
+                shift
+                ;;
+            --mouse-fix=*)
+                MOUSE_FIX=true
+                MOUSE_FIX_MODE_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --gamescope-mode)
+                [[ $# -lt 2 ]] && die "--gamescope-mode requires a value"
+                GS_MODE_OVERRIDE="$2"
+                shift 2
+                ;;
+            --gamescope-mode=*)
+                GS_MODE_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --gamescope-scale)
+                [[ $# -lt 2 ]] && die "--gamescope-scale requires a value"
+                GS_SCALE_OVERRIDE="$2"
+                shift 2
+                ;;
+            --gamescope-scale=*)
+                GS_SCALE_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --gamescope-sens)
+                [[ $# -lt 2 ]] && die "--gamescope-sens requires a value"
+                GS_SENS_OVERRIDE="$2"
+                shift 2
+                ;;
+            --gamescope-sens=*)
+                GS_SENS_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --gamescope-fps)
+                [[ $# -lt 2 ]] && die "--gamescope-fps requires a value"
+                GS_FPS_OVERRIDE="$2"
+                shift 2
+                ;;
+            --gamescope-fps=*)
+                GS_FPS_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --gamescope-unfocused-fps)
+                [[ $# -lt 2 ]] && die "--gamescope-unfocused-fps requires a value"
+                GS_UNFOCUSED_FPS_OVERRIDE="$2"
+                shift 2
+                ;;
+            --gamescope-unfocused-fps=*)
+                GS_UNFOCUSED_FPS_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --gamescope-output)
+                [[ $# -lt 2 ]] && die "--gamescope-output requires a value"
+                GS_OUTPUT_OVERRIDE="$2"
+                shift 2
+                ;;
+            --gamescope-output=*)
+                GS_OUTPUT_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --gamescope-game)
+                [[ $# -lt 2 ]] && die "--gamescope-game requires a value"
+                GS_GAME_OVERRIDE="$2"
+                shift 2
+                ;;
+            --gamescope-game=*)
+                GS_GAME_OVERRIDE="${1#*=}"
+                shift
+                ;;
+            --gamescope-vrr)
+                GS_VRR_OVERRIDE="1"
+                shift
+                ;;
+            --no-gamescope-vrr)
+                GS_VRR_OVERRIDE="0"
+                shift
+                ;;
+            --gamescope-hdr)
+                GS_HDR_OVERRIDE="1"
+                shift
+                ;;
+            --no-gamescope-hdr)
+                GS_HDR_OVERRIDE="0"
+                shift
+                ;;
+            --gamescope-mangohud)
+                GS_MANGOHUD_OVERRIDE="1"
+                shift
+                ;;
+            --no-gamescope-mangohud)
+                GS_MANGOHUD_OVERRIDE="0"
+                shift
+                ;;
+            --overlay)
+                OVERLAY_MODE="auto"
+                shift
+                ;;
+            --overlay=*)
+                OVERLAY_MODE="${1#*=}"
+                [[ -n "$OVERLAY_MODE" ]] || die "--overlay= requires a mode (auto, mangohud, native, or off)"
+                shift
+                ;;
+            --unsafe)
+                UNSAFE_MODE=true
+                shift
+                ;;
+            --)
+                REMAINING_ARGS+=("$@")
+                break
+                ;;
+            -*)
+                REMAINING_ARGS+=("$1")
+                shift
+                ;;
+            *)
+                case "$1" in
+                    info|scan|doctor|modes|profiles|dll|set|unset|overrides|games|alias|link|unlink|links|diff|export|import|autotune|version|help|migrate|run)
+                        REMAINING_ARGS+=("$1")
+                        shift
+                        ;;
+                    *)
+                        REMAINING_ARGS+=("$@")
+                        break
+                        ;;
+                esac
+                ;;
+        esac
+    done
+}
+
+parse_wrapper_args() {
+    local -a args=("$@")
+    local -a wrapper=()
+    local -a game=()
+    local found_separator=false
+    local arg
+
+    for arg in "${args[@]}"; do
+        if $found_separator; then
+            game+=("$arg")
+        elif [[ "$arg" == "--" ]]; then
+            found_separator=true
+        else
+            wrapper+=("$arg")
+        fi
+    done
+
+    if ! $found_separator; then
+        local -a new_wrapper=()
+        local -a new_game=()
+        local game_started=false
+        for arg in "${wrapper[@]}"; do
+            if $game_started; then
+                new_game+=("$arg")
+            elif [[ "${arg:0:1}" == "-" ]]; then
+                new_wrapper+=("$arg")
+            else
+                game_started=true
+                new_game+=("$arg")
+            fi
+        done
+        wrapper=("${new_wrapper[@]}")
+        game=("${new_game[@]}")
+    fi
+
+    WRAPPER_ARGS=("${wrapper[@]}")
+    GAME_COMMAND=("${game[@]}")
+}
+
+parse_direct_flags() {
+    local -a profiles_to_add=()
+    local -a profiles_to_remove=()
+    local arg
+
+    for arg in "${WRAPPER_ARGS[@]}"; do
+        case "$arg" in
+            --auto) profiles_to_add+=("auto") ;;
+            --full) profiles_to_add+=("full") ;;
+            --ultra) profiles_to_add+=("ultra") ;;
+            --performance|--minpf) profiles_to_add+=("performance") ;;
+            --balanced|--medpf) profiles_to_add+=("balanced") ;;
+            --quality|--maxpf) profiles_to_add+=("quality") ;;
+            --comp|--competitive) profiles_to_add+=("competitive") ;;
+            --ray-tracing) profiles_to_add+=("ray-tracing") ;;
+            --rt) profiles_to_add+=("+rt") ;;
+            --no-rt) profiles_to_remove+=("rt") ;;
+            --dlss) profiles_to_add+=("+dlss") ;;
+            --no-dlss) profiles_to_remove+=("dlss") ;;
+            --perf) profiles_to_add+=("+perf") ;;
+            --no-perf) profiles_to_remove+=("perf") ;;
+            --fsync) profiles_to_add+=("+fsync") ;;
+            --no-fsync) profiles_to_remove+=("fsync") ;;
+            --latency) profiles_to_add+=("+latency") ;;
+            --no-latency) profiles_to_remove+=("latency") ;;
+            --ngx) profiles_to_add+=("+ngx") ;;
+            --no-ngx) profiles_to_remove+=("ngx") ;;
+            --dlss-upgrade) profiles_to_add+=("+dlss_upgrade") ;;
+            --no-dlss-upgrade) profiles_to_remove+=("dlss_upgrade") ;;
+            --gplasync) profiles_to_add+=("+gplasync") ;;
+            --no-gplasync) profiles_to_remove+=("gplasync") ;;
+            --cache-size) profiles_to_add+=("+cache_size") ;;
+            --no-cache-size) profiles_to_remove+=("cache_size") ;;
+            --cache-skip-cleanup) profiles_to_add+=("+cache_skip_cleanup") ;;
+            --no-cache-skip-cleanup) profiles_to_remove+=("cache_skip_cleanup") ;;
+            --vkd3d-cache) profiles_to_add+=("+vkd3d_cache") ;;
+            --no-vkd3d-cache) profiles_to_remove+=("vkd3d_cache") ;;
+            --vkd3d-latency) profiles_to_add+=("+vkd3d_latency") ;;
+            --no-vkd3d-latency) profiles_to_remove+=("vkd3d_latency") ;;
+            --profile|--profile=*) ;;
+            -*) die "Unknown flag: $arg" ;;
+        esac
+    done
+
+    local profile_str="" p
+    for p in "${profiles_to_add[@]}"; do
+        profile_str+="${profile_str:+,}$p"
+    done
+    for p in "${profiles_to_remove[@]}"; do
+        profile_str+="${profile_str:+,}-$p"
+    done
+
+    echo "$profile_str"
+}
+
+get_invocation_alias() {
+    local base
+    base=$(basename "$0")
+
+    if [[ "$base" =~ ^ra-(.+)$ ]] || [[ "$base" =~ ^helios-(.+)$ ]] \
+        || [[ "$base" =~ ^hx-(.+)$ ]] || [[ "$base" =~ ^helios_alias_(.+)$ ]]; then
+        echo "${BASH_REMATCH[1]}"
+    fi
+}
+
+get_invoked_path() {
+    local invoked="$0"
+    if [[ "$invoked" != */* ]]; then
+        invoked=$(command -v -- "$invoked") || return 1
+    fi
+    printf '%s\n' "$invoked"
+}
+
+resolve_profiles() {
+    local cli_profiles="$1"
+    local alias_name="$2"
+    local appid="$3"
+
+    log_verbose "Profile resolution: cli='$cli_profiles' alias='$alias_name' appid='$appid'"
+
+    if [[ -n "$cli_profiles" ]]; then
+        log_verbose "Source: CLI flags"
+        echo "$cli_profiles"
+        return 0
+    fi
+
+    if [[ -n "$alias_name" ]]; then
+        local alias_key="RA_ALIAS_${alias_name}"
+        if [[ -n "${CONFIG[$alias_key]:-}" ]]; then
+            log_verbose "Source: symlink alias '$alias_name' -> ${CONFIG[$alias_key]}"
+            echo "${CONFIG[$alias_key]}"
+            return 0
+        fi
+        log_warn "Alias '$alias_name' not found in config (falling back)"
+    fi
+
+    if [[ -n "$appid" ]]; then
+        local app_key="RA_APP_${appid}"
+        if [[ -n "${CONFIG[$app_key]:-}" ]]; then
+            log_verbose "Source: AppID override for $appid -> ${CONFIG[$app_key]}"
+            echo "${CONFIG[$app_key]}"
+            return 0
+        fi
+    fi
+
+    if [[ -n "${CONFIG[RA_DEFAULT_PROFILES]:-}" ]]; then
+        log_verbose "Source: config default -> ${CONFIG[RA_DEFAULT_PROFILES]}"
+        echo "${CONFIG[RA_DEFAULT_PROFILES]}"
+        return 0
+    fi
+
+    log_verbose "Source: auto"
+    echo "auto"
+}
+
+# Subcommands
+
+# Prints one diagnostic line. Status is one of: Supported, Available, Missing, Unsupported, Unable to determine.
+report_check() {
+    printf '  %-16s %-20s %s\n' "$1" "$2" "$3"
+}
+
+# Session, desktop, input and Proton state (diagnostics for cursor and camera issues).
+session_report() {
+    echo "Session and input:"
+
+    local session_type="" session_status="Unable to determine"
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        session_type="wayland"; session_status="Supported"
+    elif [[ -n "${DISPLAY:-}" ]]; then
+        session_type="x11"; session_status="Supported"
+    fi
+    [[ -n "${XDG_SESSION_TYPE:-}" && -n "$session_type" ]] && session_type="$session_type (XDG_SESSION_TYPE=$XDG_SESSION_TYPE)"
+    report_check "Session" "$session_status" "${session_type:-no WAYLAND_DISPLAY or DISPLAY set}"
+
+    report_check "Desktop" "$([[ -n "${XDG_CURRENT_DESKTOP:-}" ]] && echo Supported || echo Unable\ to\ determine)" "${XDG_CURRENT_DESKTOP:-unset}"
+
+    if command -v gamescope >/dev/null 2>&1; then
+        report_check "Gamescope" "Available" "$(command -v gamescope)"
+    else
+        report_check "Gamescope" "Missing" "not in PATH"
+    fi
+
+    if command -v mangohud >/dev/null 2>&1; then
+        report_check "MangoHud" "Available" "$(command -v mangohud)"
+    else
+        report_check "MangoHud" "Missing" "not in PATH"
+    fi
+
+    if ! command -v libinput >/dev/null 2>&1; then
+        report_check "libinput" "Missing" "install libinput-tools to list pointer devices"
+    else
+        local devices pointer_names
+        if devices=$(libinput list-devices 2>/dev/null) && [[ -n "$devices" ]]; then
+            pointer_names=$(awk '
+                /^Device:/ { sub(/^Device: +/, ""); name=$0 }
+                /^Capabilities:/ && /pointer/ { print name }
+            ' <<< "$devices" | paste -sd ';' - | sed 's/;/; /g')
+            report_check "Pointer devices" "Available" "${pointer_names:-none reported}"
+        else
+            report_check "Pointer devices" "Unable to determine" "libinput list-devices failed (permissions?)"
+        fi
+    fi
+
+    echo
+    echo "Proton compatibility tools set in Steam (config.vdf):"
+    local steam_root found=0 vdf
+    for steam_root in \
+        "$HOME/.local/share/Steam" \
+        "$HOME/.steam/steam" \
+        "$HOME/.steam/root" \
+        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+        vdf="$steam_root/config/config.vdf"
+        [[ -f "$vdf" ]] || continue
+        found=1
+        local mappings
+        mappings=$(awk '
+            /"CompatToolMapping"/ { inmap=1; depth=0; next }
+            inmap && /\{/ { depth++; next }
+            inmap && /\}/ {
+                depth--
+                if (depth <= 0) { inmap=0; app="" }
+                next
+            }
+            inmap && depth == 1 && /^[[:space:]]*"[0-9]+"[[:space:]]*$/ {
+                app=$1; gsub(/"/, "", app); next
+            }
+            inmap && depth == 2 && app != "" && /"name"/ {
+                line=$0
+                sub(/.*"name"[[:space:]]*"/, "", line)
+                sub(/".*/, "", line)
+                print app "\t" line
+                app=""
+            }
+        ' "$vdf")
+        if [[ -n "$mappings" ]]; then
+            local app_id tool
+            while IFS=$'\t' read -r app_id tool; do
+                report_check "AppID $app_id" "Supported" "$tool"
+            done <<< "$mappings"
+        else
+            report_check "Compat tool" "Unable to determine" "no explicit mappings in $vdf (Steam defaults)"
+        fi
+        break
+    done
+    if [[ $found -eq 0 ]]; then
+        report_check "Steam config" "Missing" "no config.vdf found"
+    fi
+    echo
+    echo "Gamescope and display:"
+    if command -v gamescope >/dev/null 2>&1; then
+        local gs_version
+        gs_version=$(gamescope --version 2>/dev/null | head -n1 || true)
+        if [[ -n "$gs_version" ]]; then
+            report_check "Gamescope" "Available" "$gs_version"
+        else
+            report_check "Gamescope" "Unable to determine" "gamescope --version gave no output"
+        fi
+    else
+        report_check "Gamescope" "Missing" "not in PATH"
+    fi
+
+    local gpu_tier gpu_vendor modeset_file="/sys/module/nvidia_drm/parameters/modeset" modeset
+    gpu_tier=$(detect_gpu_tier)
+    gpu_vendor=$(gpu_vendor_from_tier "$gpu_tier")
+    report_check "GPU vendor" "$([[ "$gpu_vendor" == "unknown" ]] && echo 'Unable to determine' || echo 'Available')" "$gpu_vendor"
+    if [[ "$gpu_vendor" == "nvidia" ]]; then
+        if [[ -r "$modeset_file" ]]; then
+            modeset=$(<"$modeset_file")
+            if [[ "$modeset" == "Y" ]]; then
+                report_check "nvidia-drm modeset" "Supported" "enabled"
+            else
+                report_check "nvidia-drm modeset" "Missing" "disabled; Gamescope on NVIDIA needs modeset=1 and driver 515.43.04+"
+            fi
+        else
+            report_check "nvidia-drm modeset" "Unable to determine" "$modeset_file not readable"
+        fi
+    fi
+
+    local monitor
+    if monitor=$(detect_display_resolution); then
+        report_check "Monitor" "Available" "$monitor"
+    else
+        report_check "Monitor" "Unable to determine" "no wlr-randr or xrandr mode found"
+    fi
+}
+
+cmd_scan() {
+    log_info "ra v$RA_VERSION - System Diagnostics"
+    local active_cfg="${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+    if [[ -z "${CONFIG_OVERRIDE:-}" && ! -f "$CONFIG_FILE" && -f "$LEGACY_CONFIG_FILE" ]]; then
+        active_cfg="$LEGACY_CONFIG_FILE (legacy)"
+    fi
+    echo "Config path: $active_cfg"
+    echo "Cache path:  $CACHE_DIR"
+    echo
+
+    local nvidia_smi_path driver_version="" gpu_name="" proc_gpu_names="" tier vendor
+    tier=$(detect_gpu_tier)
+    vendor=$(gpu_vendor_from_tier "$tier")
+    nvidia_smi_path=$(command -v nvidia-smi 2>/dev/null || true)
+    echo "nvidia-smi:  ${nvidia_smi_path:-NOT FOUND}"
+
+    if [[ "$vendor" == "nvidia" && -n "$nvidia_smi_path" ]]; then
+        driver_version=$("$nvidia_smi_path" --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1 || true)
+        gpu_name=$("$nvidia_smi_path" --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 || true)
+    fi
+    if [[ "$vendor" == "nvidia" && -z "$gpu_name" ]]; then
+        proc_gpu_names=$(nvidia_proc_gpu_names)
+        gpu_name="${proc_gpu_names%%$'\n'*}"
+    fi
+    echo "GPU vendor:  $vendor"
+    echo "GPU tier:    $tier"
+    if [[ "$vendor" == "nvidia" ]]; then
+        echo "Driver:      ${driver_version:-unknown}"
+        echo "GPU:         ${gpu_name:-NVIDIA GPU (model unavailable)}"
+        if [[ -z "$nvidia_smi_path" ]]; then
+            echo "GPU source:  NVIDIA procfs/PCI"
+        fi
+    elif [[ "$vendor" == "amd" || "$vendor" == "intel" ]]; then
+        echo "GPU:         $vendor adapter (detected from PCI sysfs)"
+    fi
+
+    local steam_paths=(
+        "$HOME/.local/share/Steam"
+        "$HOME/.steam/steam"
+        "$HOME/.steam/root"
+        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+    )
+    echo
+    echo "Steam paths:"
+    local p
+    for p in "${steam_paths[@]}"; do
+        [[ -d "$p" ]] && echo "  $p (found)" || echo "  $p (not found)"
+    done
+
+    local compat_tools_dir="$HOME/.local/share/Steam/compatibilitytools.d"
+    [[ -d "$compat_tools_dir" ]] && echo "Compat tools: $compat_tools_dir (found)" || echo "Compat tools: $compat_tools_dir (not found)"
+
+    local appid
+    appid=$(detect_appid)
+    echo "Active AppID: ${appid:-none}"
+
+    local override_count=0 alias_count=0 key
+    for key in "${!CONFIG[@]}"; do
+        [[ "$key" == RA_APP_* ]] && override_count=$((override_count + 1))
+        [[ "$key" == RA_ALIAS_* ]] && alias_count=$((alias_count + 1))
+    done
+    echo "App overrides: $override_count"
+    echo "Aliases:       $alias_count"
+    echo "DLSS / NGX:"
+    local ngx_dir
+    if [[ "$vendor" != "nvidia" ]]; then
+        report_check "DLSS / NGX" "Unsupported" "NVAPI/NGX profiles require an NVIDIA GPU"
+    elif ngx_dir=$(find_host_ngx_dir); then
+        report_check "Host NGX libs" "Available" "$ngx_dir"
+    else
+        report_check "Host NGX libs" "Missing" "no _nvngx.dll/nvngx.dll found on host"
+    fi
+    report_check "RA_DLSS_PRESET" "Available" "${CONFIG[RA_DLSS_PRESET]:-(unset)}"
+    echo
+    session_report
+}
+
+cmd_modes() {
+    cat <<'EOF'
+ra - Profiles and Environment Variables
+
+BASE PROFILES:
+  rt                 VKD3D_CONFIG=dxr (NVIDIA also enables feature level 12_2 and GPU visibility)
+  dlss               NVIDIA-only: PROTON_FORCE_NVAPI=1 PROTON_ENABLE_NVAPI=1 DXVK_ENABLE_NVAPI=1
+  perf               NVIDIA-only OpenGL shader cache controls
+  fsync              PROTON_NO_ESYNC=0 PROTON_NO_FSYNC=0
+  latency            NVIDIA-only: __GL_MaxFramesAllowed=1 __GL_SYNC_TO_VBLANK=0
+  ngx                NVIDIA-only: PROTON_ENABLE_NGX_UPDATER=1
+  dlss_upgrade       NVIDIA-only: PROTON_DLSS_UPGRADE=1
+  gplasync           DXVK_GPLASYNC=1
+  cache_size         NVIDIA-only: __GL_SHADER_DISK_CACHE_SIZE=10737418240
+  cache_skip_cleanup NVIDIA-only: __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
+  vkd3d_cache        VKD3D_SHADER_CACHE_PATH=${CACHE_DIR}/vkd3d-shader-cache
+  vkd3d_latency      VKD3D_SWAPCHAIN_LATENCY_FRAMES=1
+
+META-PROFILES:
+  auto               alias for performance; vendor-aware
+  ultra              alias for vendor/tier-aware quality
+  full               NVIDIA: dlss,rt,perf,fsync; AMD/Intel: rt,fsync
+  performance        perf,fsync (NVIDIA shader cache; fsync on all vendors)
+  balanced           NVIDIA: dlss,rt,perf,fsync; AMD/Intel: rt,fsync
+  quality            vendor/tier-aware feature set (same as ultra)
+  competitive        perf,latency
+  ray-tracing        DLSS/RT and supporting cache, latency, and NGX settings
+
+PROFILE COMPOSITION:
+  Comma-separated list: dlss,rt,perf
+  + adds (default):     +rt,+dlss
+  - removes base:       auto,-rt  |  ultra,-latency,-rt
+
+ANTICHEAT FILTER:
+  For known competitive Steam AppIDs (or RA_COMPETITIVE_<appid>="1"),
+  unsafe profiles (rt, dlss, ngx, dlss_upgrade, gplasync, vkd3d_cache, vkd3d_latency)
+  are stripped after expansion unless --unsafe is passed.
+
+GPU DETECTION:
+  NVIDIA uses nvidia-smi/procfs; AMD and Intel use PCI sysfs IDs.
+  RA_GPU_VENDOR in ra.conf may force auto, nvidia, amd, or intel (useful on hybrid systems).
+
+PRIORITY ORDER:
+  1. Explicit CLI flags (--profile, --auto, --rt, ...)
+  2. Symlink invocation alias (ra-<name>, hx-<name>, helios_alias_<name>)
+  3. Saved AppID override (RA_APP_<appid>)
+  4. RA_DEFAULT_PROFILES in config
+  5. auto
+EOF
+}
+
+cmd_dll() {
+    local action="${1:-}"
+    shift || true
+
+    case "$action" in
+        list)
+            (( $# <= 1 )) || die "Usage: ra dll list [directory]"
+            local dir="${1:-.}"
+            [[ -d "$dir" ]] || die "Directory not found: $dir"
+            local file size sha
+            find "$dir" -type f \( -iname "nvngx_dlss*.dll" -o -iname "*_nvngx.dll" -o -iname "sl.dlss*.dll" \) -print0 2>/dev/null | while IFS= read -r -d '' file; do
+                size=$(stat -c%s "$file" 2>/dev/null || stat -f%z "$file" 2>/dev/null || echo 0)
+                sha=$(sha256sum "$file" 2>/dev/null | awk '{sub(/^\\/, "", $1); print $1}')
+                printf '%s\t%s\t%s\n' "$file" "$size" "$sha"
+            done
+            ;;
+        backup)
+            (( $# == 1 )) || die "Usage: ra dll backup <file>"
+            local file="${1:-}"
+            [[ -f "$file" ]] || die "File not found: $file"
+            local ts backup
+            ts="$(date +%Y%m%d_%H%M%S)_$$"
+            backup="${file}.bak.${ts}"
+            if $DRY_RUN; then log_info "[dry-run] would back up $file to $backup"; return 0; fi
+            cp -p "$file" "$backup" || die "Backup failed"
+            log_info "Backed up to $backup"
+            ;;
+        swap)
+            (( $# == 2 )) || die "Usage: ra dll swap <target> <new-dll>"
+            local target="${1:-}" new="${2:-}"
+            [[ -f "$target" ]] || die "Target not found: $target"
+            [[ -f "$new" ]] || die "New file not found: $new"
+            local magic
+            magic=$(head -c2 "$new" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+            [[ "$magic" == "4d5a" ]] || die "New file is not a valid PE DLL (missing MZ magic)"
+            local fsize pe_off pe_sig machine_le machine_hex chars_le chars_val
+            fsize=$(stat -c%s "$new" 2>/dev/null || stat -f%z "$new" 2>/dev/null || echo 0)
+            (( fsize >= 64 )) || die "New file is truncated (too small for PE header)"
+            pe_off=$(od -An -j60 -N4 -tu4 "$new" 2>/dev/null | tr -d ' \n')
+            [[ "$pe_off" =~ ^[0-9]+$ ]] && (( pe_off + 24 <= fsize )) || die "New file has invalid or truncated PE offset"
+            pe_sig=$(dd if="$new" bs=1 skip="$pe_off" count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+            [[ "$pe_sig" == "50450000" ]] || die "New file is not a valid PE DLL (missing PE\\0\\0 signature)"
+            machine_le=$(dd if="$new" bs=1 skip=$((pe_off + 4)) count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+            machine_hex="${machine_le:2:2}${machine_le:0:2}"
+            [[ "$machine_hex" == "8664" ]] || die "New file is not a 64-bit x86_64 PE DLL (machine=0x$machine_hex)"
+            chars_le=$(dd if="$new" bs=1 skip=$((pe_off + 22)) count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+            chars_val=$(( 16#${chars_le:2:2}${chars_le:0:2} ))
+            (( (chars_val & 0x2000) != 0 )) || die "New file is not a PE DLL (IMAGE_FILE_DLL flag missing)"
+            if $DRY_RUN; then log_info "[dry-run] would swap $target with $new"; return 0; fi
+            local ts backup tmp_target
+            ts="$(date +%Y%m%d_%H%M%S)_$$"
+            backup="${target}.bak.${ts}"
+            cp -p "$target" "$backup" || die "Backup failed"
+            tmp_target=$(mktemp "$(dirname "$target")/.ra_dll_swap.XXXXXX") || die "Failed to create temp file"
+            cp -f "$new" "$tmp_target" && mv -f "$tmp_target" "$target" || { rm -f "$tmp_target" 2>/dev/null || true; die "Swap failed"; }
+            log_info "Swapped $target (backup: $backup)"
+            ;;
+        restore)
+            (( $# == 1 )) || die "Usage: ra dll restore <target>"
+            local target="${1:-}"
+            [[ -f "$target" ]] || die "Target not found: $target"
+            local latest="" candidate latest_mtime=-1 mtime
+            for candidate in "${target}.bak."*; do
+                [[ -f "$candidate" ]] || continue
+                mtime=$(stat -c%Y "$candidate" 2>/dev/null || stat -f%m "$candidate" 2>/dev/null || echo 0)
+                if (( mtime >= latest_mtime )); then
+                    latest_mtime=$mtime
+                    latest="$candidate"
+                fi
+            done
+            [[ -n "$latest" ]] || die "No backup found for $target"
+            if $DRY_RUN; then log_info "[dry-run] would restore $target from $latest"; return 0; fi
+            cp -p "$latest" "$target" || die "Restore failed"
+            log_info "Restored $target from $latest"
+            ;;
+        *)
+            die "Usage: ra dll {list|backup|swap|restore} ..."
+            ;;
+    esac
+}
+
+cmd_set() {
+    local appid="${1:-}" profiles="${2:-}"
+    [[ -n "$appid" && -n "$profiles" ]] || die "Usage: ra set <appid> <profiles>"
+    [[ "$appid" =~ ^[0-9]+$ ]] || die "AppID must be numeric"
+    validate_profile_spec "$profiles" || die "Invalid profile spec '$profiles': use letters, digits, _ + - , and spaces"
+
+    local key="RA_APP_${appid}"
+    if $DRY_RUN; then
+        log_info "[dry-run] would set $key=$profiles in ${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+        return 0
+    fi
+    config_write_key "$key" "$profiles" "${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+    log_info "Set $key=$profiles"
+}
+
+cmd_unset() {
+    local appid="${1:-}"
+    [[ -n "$appid" ]] || die "Usage: ra unset <appid>"
+    [[ "$appid" =~ ^[0-9]+$ ]] || die "AppID must be numeric"
+
+    local key="RA_APP_${appid}"
+    if $DRY_RUN; then
+        log_info "[dry-run] would unset $key in ${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+        return 0
+    fi
+    config_delete_key "$key" "${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+    log_info "Unset $key"
+}
+
+cmd_games() {
+    local found=false key
+    for key in $(printf '%s\n' "${!CONFIG[@]}" | sort); do
+        if [[ "$key" == RA_APP_* ]]; then
+            printf '%s\t%s\n' "${key#RA_APP_}" "${CONFIG[$key]}"
+            found=true
+        fi
+    done
+    $found || log_info "No game overrides configured"
+}
+
+cmd_alias() {
+    local action="${1:-}"
+    shift || true
+
+    case "$action" in
+        set)
+            local name="${1:-}" profiles="${2:-}"
+            [[ -n "$name" && -n "$profiles" ]] || die "Usage: ra alias set <name> <profiles>"
+            [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "Alias name must match [A-Za-z0-9_-]+"
+            validate_profile_spec "$profiles" || die "Invalid profile spec '$profiles': use letters, digits, _ + - , and spaces"
+            if $DRY_RUN; then
+                log_info "[dry-run] would set alias $name=$profiles"
+                return 0
+            fi
+            config_write_key "RA_ALIAS_${name}" "$profiles" "${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+            log_info "Set alias $name=$profiles"
+            ;;
+        unset)
+            local name="${1:-}"
+            [[ -n "$name" ]] || die "Usage: ra alias unset <name>"
+            [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "Alias name must match [A-Za-z0-9_-]+"
+            if $DRY_RUN; then
+                log_info "[dry-run] would unset alias $name"
+                return 0
+            fi
+            config_delete_key "RA_ALIAS_${name}" "${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+            log_info "Unset alias $name"
+            ;;
+        list)
+            local found=false key
+            for key in $(printf '%s\n' "${!CONFIG[@]}" | sort); do
+                if [[ "$key" == RA_ALIAS_* ]]; then
+                    printf '%s\t%s\n' "${key#RA_ALIAS_}" "${CONFIG[$key]}"
+                    found=true
+                fi
+            done
+            $found || log_info "No aliases configured"
+            ;;
+        *)
+            die "Usage: ra alias {set|unset|list} ..."
+            ;;
+    esac
+}
+
+cmd_link() {
+    local name="${1:-}" profiles="${2:-}"
+    [[ -n "$name" ]] || die "Usage: ra link <name> [profiles]"
+    [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "Link name must match [A-Za-z0-9_-]+"
+
+    local invoked_bin target_bin bin_dir link_path
+    invoked_bin=$(get_invoked_path) || die "Unable to locate the invoked ra binary"
+    target_bin=$(readlink -f "$invoked_bin")
+    bin_dir=$(cd "$(dirname "$invoked_bin")" && pwd -P)
+    link_path="${bin_dir}/ra-${name}"
+
+    if [[ -n "$profiles" ]]; then
+        cmd_alias set "$name" "$profiles"
+    fi
+
+    if [[ -L "$link_path" ]]; then
+        local current_target
+        current_target=$(readlink -f "$link_path" 2>/dev/null || true)
+        if [[ "$current_target" == "$target_bin" ]]; then
+            log_info "Link already exists: $link_path"
+            return 0
+        fi
+        if $DRY_RUN; then
+            log_info "[dry-run] would replace link $link_path"
+            return 0
+        fi
+        log_warn "Link exists with different target, replacing"
+        rm -f "$link_path"
+    elif [[ -e "$link_path" ]]; then
+        die "Path exists and is not a symlink: $link_path (refusing to overwrite)"
+    fi
+
+    if $DRY_RUN; then
+        log_info "[dry-run] would create link $link_path -> $target_bin"
+        return 0
+    fi
+    ln -s "$target_bin" "$link_path" || die "Failed to create symlink"
+    log_info "Created link: $link_path -> $target_bin"
+}
+
+cmd_unlink() {
+    local name=""
+    local purge=false
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --purge) purge=true ;;
+            -*) die "Unknown unlink option: $arg" ;;
+            *)
+                [[ -z "$name" ]] || die "Unexpected unlink argument: $arg"
+                name="$arg"
+                ;;
+        esac
+    done
+    [[ -n "$name" ]] || die "Usage: ra unlink <name> [--purge]"
+    [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "Link name must match [A-Za-z0-9_-]+"
+
+    local invoked_bin my_bin bin_dir link_path
+    invoked_bin=$(get_invoked_path) || die "Unable to locate the invoked ra binary"
+    my_bin=$(readlink -f "$invoked_bin")
+    bin_dir=$(cd "$(dirname "$invoked_bin")" && pwd -P)
+    link_path="${bin_dir}/ra-${name}"
+
+    if $DRY_RUN; then
+        log_info "[dry-run] would remove link $link_path"
+        $purge && log_info "[dry-run] would unset alias $name"
+        return 0
+    fi
+
+    if [[ -L "$link_path" ]]; then
+        local target
+        target=$(readlink -f "$link_path" 2>/dev/null || true)
+        if [[ "$target" == "$my_bin" ]]; then
+            rm -f "$link_path"
+            log_info "Removed link: $link_path"
+        else
+            log_warn "Link points elsewhere, not removing: $link_path -> $target"
+        fi
+    else
+        log_warn "Link not found: $link_path"
+    fi
+
+    if $purge; then
+        cmd_alias unset "$name"
+    fi
+}
+
+cmd_links() {
+    local invoked_bin my_bin bin_dir link target name profiles
+    invoked_bin=$(get_invoked_path) || die "Unable to locate the invoked ra binary"
+    my_bin=$(readlink -f "$invoked_bin")
+    bin_dir=$(cd "$(dirname "$invoked_bin")" && pwd -P)
+
+    for link in "$bin_dir"/ra-* "$bin_dir"/helios-* "$bin_dir"/hx-* "$bin_dir"/helios_alias_*; do
+        [[ -L "$link" ]] || continue
+        target=$(readlink -f "$link" 2>/dev/null || true)
+        [[ "$target" == "$my_bin" ]] || continue
+        name=$(basename "$link")
+        name="${name#ra-}"
+        name="${name#helios-}"
+        name="${name#hx-}"
+        name="${name#helios_alias_}"
+        profiles="${CONFIG[RA_ALIAS_${name}]:-}"
+        printf '%s\t%s\n' "$name" "${profiles:-(no alias config)}"
+    done
+}
+
+cmd_diff() {
+    local a="${1:-}" b="${2:-}"
+    [[ -n "$a" && -n "$b" ]] || die "Usage: ra diff <profile-a> <profile-b>"
+
+    local gpu_tier battery_profile expanded_a expanded_b
+    gpu_tier=$(detect_gpu_tier)
+    battery_profile="${CONFIG[RA_BATTERY_PROFILE]:-}"
+
+    expanded_a=$(expand_profiles "$a" "$gpu_tier" "$battery_profile")
+    expanded_b=$(expand_profiles "$b" "$gpu_tier" "$battery_profile")
+
+    local -a vars_a vars_b
+    profile_vars "$expanded_a" "$gpu_tier"
+    vars_a=("${PROFILE_VARS_RESULT[@]}")
+    profile_vars "$expanded_b" "$gpu_tier"
+    vars_b=("${PROFILE_VARS_RESULT[@]}")
+
+    local -A map_a=() map_b=() all_keys=()
+    local v k
+    for v in "${vars_a[@]}"; do
+        k="${v%%=*}"
+        map_a["$k"]="${v#*=}"
+        all_keys["$k"]=1
+    done
+    for v in "${vars_b[@]}"; do
+        k="${v%%=*}"
+        map_b["$k"]="${v#*=}"
+        all_keys["$k"]=1
+    done
+
+    echo "Diff: $a vs $b"
+    echo "Expanded A: $expanded_a"
+    echo "Expanded B: $expanded_b"
+    echo
+
+    for k in $(printf '%s\n' "${!all_keys[@]}" | sort); do
+        local va="${map_a[$k]:-}" vb="${map_b[$k]:-}"
+        if [[ "$va" != "$vb" ]]; then
+            if [[ -z "$va" ]]; then
+                printf '  + %s=%s\n' "$k" "$vb"
+            elif [[ -z "$vb" ]]; then
+                printf '  - %s=%s\n' "$k" "$va"
+            else
+                printf '  ~ %s: %s -> %s\n' "$k" "$va" "$vb"
+            fi
+        fi
+    done
+}
+
+cmd_export() {
+    local file="${1:-}"
+    local -a lines=()
+    local key
+    if (( ${#CONFIG[@]} > 0 )); then
+        for key in $(printf '%s\n' "${!CONFIG[@]}" | sort); do
+            lines+=("$key=\"${CONFIG[$key]}\"")
+        done
+    fi
+
+    if [[ -n "$file" ]]; then
+        if $DRY_RUN; then
+            log_info "[dry-run] would export ${#lines[@]} key(s) to $file"
+            return 0
+        fi
+        write_config_atomic "$file" "${lines[@]}"
+        log_info "Exported to $file"
+    elif (( ${#lines[@]} > 0 )); then
+        printf '%s\n' "${lines[@]}"
+    fi
+}
+
+cmd_import() {
+    local file="${1:-}"
+    local mode="${2:-merge}"
+    [[ -n "$file" ]] || die "Usage: ra import <file> [--merge|--replace]"
+    [[ -f "$file" ]] || die "File not found: $file"
+    mode="${mode#--}"
+    [[ "$mode" == "merge" || "$mode" == "replace" ]] || die "Invalid import mode: $mode (use --merge or --replace)"
+
+    local config_path="${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+    local -A new_config=()
+    parse_config_file_into "$file" new_config
+
+    if $DRY_RUN; then
+        log_info "[dry-run] would import ${#new_config[@]} key(s) from $file ($mode) into $config_path"
+        return 0
+    fi
+
+    if [[ ! -f "$config_path" && "$config_path" == "$CONFIG_FILE" && -f "$LEGACY_CONFIG_FILE" ]]; then
+        die "Found legacy config $LEGACY_CONFIG_FILE. Run 'ra migrate' before changing settings."
+    fi
+
+    if [[ "$mode" == "replace" ]]; then
+        local lock_file="${config_path}.lock"
+        mkdir -p "$(dirname "$config_path")" 2>/dev/null || true
+        exec 9<>"$lock_file"
+        flock -x 9
+        if [[ -f "$config_path" ]]; then
+            local ts
+            ts="$(date +%Y%m%d_%H%M%S)_$$"
+            cp -p "$config_path" "${config_path}.bak.${ts}" || die "Backup failed"
+            log_info "Backed up current config to ${config_path}.bak.${ts}"
+        fi
+        local -a lines=()
+        local key
+        for key in $(printf '%s\n' "${!new_config[@]}" | sort); do
+            lines+=("$key=\"${new_config[$key]}\"")
+        done
+        _write_config_unlocked "$config_path" "${lines[@]}"
+        flock -u 9
+        exec 9<&-
+    else
+        local lock_file="${config_path}.lock"
+        mkdir -p "$(dirname "$config_path")" 2>/dev/null || true
+        exec 9<>"$lock_file"
+        flock -x 9
+
+        local -a out=()
+        local -A written=()
+        local line lk key
+        if [[ -f "$config_path" ]]; then
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                lk=$(config_line_key "$line")
+                if [[ -n "$lk" && -v "new_config[$lk]" ]]; then
+                    if [[ ! -v "written[$lk]" ]]; then
+                        out+=("$lk=\"${new_config[$lk]}\"")
+                        written["$lk"]=1
+                    fi
+                    continue
+                fi
+                out+=("$line")
+            done < "$config_path"
+        fi
+        for key in $(printf '%s\n' "${!new_config[@]}" | sort); do
+            if [[ ! -v "written[$key]" ]]; then
+                out+=("$key=\"${new_config[$key]}\"")
+            fi
+        done
+
+        local tmp
+        tmp=$(mktemp "${config_path}.XXXXXX") || { flock -u 9; exec 9<&-; die "Failed to create temp config"; }
+        [[ -f "$config_path" ]] && chmod --reference="$config_path" "$tmp" 2>/dev/null || true
+        for line in "${out[@]}"; do
+            printf '%s\n' "$line" >> "$tmp"
+        done
+        mv -f "$tmp" "$config_path" || { rm -f "$tmp" 2>/dev/null || true; flock -u 9; exec 9<&-; die "Failed to write config"; }
+        flock -u 9
+        exec 9<&-
+    fi
+    log_info "Imported from $file ($mode)"
+}
+
+cmd_autotune() {
+    local appid=""
+    local custom_dir=""
+    local yes=false
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --dir)
+                [[ $# -lt 2 ]] && die "--dir requires a path"
+                custom_dir="$2"
+                shift 2
+                ;;
+            --dir=*)
+                custom_dir="${1#*=}"
+                [[ -n "$custom_dir" ]] || die "--dir requires a path"
+                shift
+                ;;
+            --yes)
+                yes=true
+                shift
+                ;;
+            -*)
+                die "Unknown autotune option: $1"
+                ;;
+            *)
+                [[ -z "$appid" ]] || die "Unexpected autotune argument: $1"
+                appid="$1"
+                shift
+                ;;
+        esac
+    done
+
+    [[ -n "$appid" ]] || die "Usage: ra autotune <appid> [--dir <path>] [--yes]"
+    [[ "$appid" =~ ^[0-9]+$ ]] || die "AppID must be numeric"
+
+    local game_dir=""
+    if [[ -n "$custom_dir" ]]; then
+        game_dir="$custom_dir"
+    else
+        local -a library_folders=(
+            "$HOME/.local/share/Steam/steamapps"
+            "$HOME/.steam/steam/steamapps"
+            "$HOME/.steam/root/steamapps"
+            "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps"
+        )
+        local lib vdf line canonical
+        local -A seen_libraries=()
+        local initial_libraries=("${library_folders[@]}")
+        for lib in "${initial_libraries[@]}"; do
+            vdf="$lib/libraryfolders.vdf"
+            [[ -f "$vdf" ]] || continue
+            while IFS= read -r line; do
+                if [[ "$line" =~ \"path\"[[:space:]]+\"([^\"]+)\" ]]; then
+                    library_folders+=("${BASH_REMATCH[1]}/steamapps")
+                fi
+            done < "$vdf"
+        done
+
+        for lib in "${library_folders[@]}"; do
+            canonical=$(readlink -f "$lib" 2>/dev/null || printf '%s' "$lib")
+            [[ -n "${seen_libraries[$canonical]:-}" ]] && continue
+            seen_libraries["$canonical"]=1
+            local manifest="$lib/appmanifest_${appid}.acf"
+            if [[ -f "$manifest" ]]; then
+                local installdir
+                installdir=$(awk '
+                    /"installdir"[[:space:]]+"/ {
+                        line=$0
+                        sub(/^.*"installdir"[[:space:]]+"/, "", line)
+                        sub(/".*$/, "", line)
+                        print line
+                        exit
+                    }
+                ' "$manifest")
+                if [[ -n "$installdir" ]]; then
+                    if [[ -d "$lib/common/$installdir" ]]; then
+                        game_dir="$lib/common/$installdir"
+                    elif [[ -d "$lib/$installdir" ]]; then
+                        game_dir="$lib/$installdir"
+                    fi
+                    [[ -n "$game_dir" ]] && break
+                fi
+            fi
+        done
+    fi
+
+    [[ -n "$game_dir" && -d "$game_dir" ]] || die "Game directory not found for AppID $appid (use --dir)"
+
+    log_info "Scanning: $game_dir"
+
+    local has_dlss=false has_dx12=false file fname
+    while IFS= read -r -d '' file; do
+        fname=$(basename "$file")
+        case "${fname,,}" in
+            nvngx_dlss*.dll|sl.dlss*.dll) has_dlss=true ;;
+            d3d12.dll|d3d12core.dll) has_dx12=true ;;
+        esac
+    done < <(find "$game_dir" -type f \( -iname "nvngx_dlss*.dll" -o -iname "sl.dlss*.dll" -o -iname "d3d12.dll" -o -iname "D3D12Core.dll" \) -print0 2>/dev/null)
+
+    local recommendation="fsync" gpu_tier gpu_vendor
+    gpu_tier=$(detect_gpu_tier)
+    gpu_vendor=$(gpu_vendor_from_tier "$gpu_tier")
+    if [[ "$gpu_vendor" == "nvidia" ]]; then
+        recommendation="perf"
+    elif [[ "$gpu_vendor" == "amd" || "$gpu_vendor" == "intel" ]]; then
+        $has_dx12 && recommendation="rt,fsync"
+    fi
+    if $has_dlss; then
+        if [[ "$gpu_vendor" == "nvidia" ]]; then
+            recommendation="dlss,perf"
+            $has_dx12 && recommendation="dlss,rt,perf"
+        else
+            log_warn "DLSS files detected, but this GPU vendor is '$gpu_vendor'; omitting NVIDIA-only profiles"
+        fi
+    fi
+
+    log_info "Detected: DLSS=$has_dlss DX12=$has_dx12"
+    log_info "Recommendation: $recommendation"
+    printf 'ra set %s %s\n' "$appid" "$recommendation"
+
+    if $yes; then
+        cmd_set "$appid" "$recommendation"
+    fi
+}
+
+cmd_version() {
+    echo "ra v$RA_VERSION"
+}
+
+cmd_help() {
+    local gpu_tier config_state preset_state
+    gpu_tier=$(detect_gpu_tier)
+    if [[ -f "${CONFIG_OVERRIDE:-$CONFIG_FILE}" ]]; then
+        config_state="${CONFIG_OVERRIDE:-$CONFIG_FILE} (loaded)"
+    elif [[ -f "$LEGACY_CONFIG_FILE" ]]; then
+        config_state="$LEGACY_CONFIG_FILE (legacy; run 'ra migrate')"
+    else
+        config_state="${CONFIG_OVERRIDE:-$CONFIG_FILE} (not created yet)"
+    fi
+    preset_state="${CONFIG[RA_DLSS_PRESET]:-(unset)}"
+
+    printf '%sRa v%s%s - Steam launch option wrapper for Linux gaming\n' "$C_BLUE" "$RA_VERSION" "$C_RESET"
+    printf 'Detected GPU: %s%s%s/%s | Config: %s | DLSS preset: %s\n' \
+        "$C_CYAN" "$(gpu_vendor_from_tier "$gpu_tier")" "$C_RESET" "$gpu_tier" "$config_state" "$preset_state"
+
+    cat <<'EOF'
+
+USAGE:
+  ra [flags] [--] <command> [args...]    Launch a game (flags stop at command)
+  ra <subcommand> [args...]              Manage configs, DLLs, aliases, diagnostics
+
+PROFILE FLAGS:
+  --profile=<list>      Comma-separated list with + and - (e.g. auto,-rt,+vkd3d_cache)
+  --auto                Alias for vendor-aware --performance
+  --ultra               Alias for vendor/tier-aware --quality
+  --full                NVIDIA: dlss,rt,perf,fsync; AMD/Intel: rt,fsync
+  --performance         Conservative tuning: NVIDIA shader cache + fsync
+  --balanced            Vendor-aware balanced profile (same as --full)
+  --quality             Vendor/tier-aware feature set (same as --ultra)
+  --competitive         NVIDIA performance and latency settings
+  --ray-tracing          DLSS/RT and supporting cache, latency, and NGX settings
+  --<name> / --no-<name>  Add or remove one base profile:
+                        rt dlss perf fsync latency ngx dlss-upgrade gplasync
+                        cache-size cache-skip-cleanup vkd3d-cache vkd3d-latency
+
+GLOBAL FLAGS:
+  --config <file>       Use alternative config file
+  --verbose, -v         Print resolved profiles and env vars to stderr
+  --dry-run             Preview resolved env + command without executing or writing
+  --unsafe              Bypass anticheat profile filtering (use with caution)
+  --overlay[=MODE]      Show performance & system overlay:
+                        auto (default: mangohud if installed, else native),
+                        mangohud (FPS/frametime graphs, CPU/GPU/RAM/VRAM, temps, clocks, power),
+                        native (transparent Ra Vulkan HUD at 50% opacity; DXVK fallback, no mangohud)
+  --help, -h            Show this help
+  --version, -V         Show version
+
+SHADER CACHE:
+  perf / --auto / --performance
+                        NVIDIA OpenGL driver cache; stored under
+                        ${XDG_CACHE_HOME:-$HOME/.cache}/ra/gl-shader-cache.
+                        Ignored on AMD/Intel; this is not a general DXVK/Vulkan cache.
+  --cache-size          Set the NVIDIA OpenGL cache limit to 10 GiB.
+  --cache-skip-cleanup  Disable NVIDIA cache cleanup; disk usage can grow.
+  --vkd3d-cache         Set VKD3D_SHADER_CACHE_PATH under
+                        ${XDG_CACHE_HOME:-$HOME/.cache}/ra/vkd3d-shader-cache.
+                        Separate from the NVIDIA OpenGL cache; usable on AMD/Intel too.
+  Example: ra --auto --cache-size --vkd3d-cache -- %command%
+
+MOUSE FIX:
+  --mouse-fix           Use Gamescope cursor grabbing (requires gamescope in PATH)
+  --mouse-fix=wayland   Enable Proton Wayland; does not force cursor capture
+
+GAMESCOPE OPTIONS (used with --mouse-fix):
+  --gamescope-mode=M    fullscreen (default) | borderless | windowed
+  --gamescope-scale=S   none (default) | integer | stretch | fsr | nis
+  --gamescope-sens=N    Mouse sensitivity multiplier in Gamescope (-s)
+  --gamescope-fps=N     Nested refresh rate limit (-r)
+  --gamescope-output=W  Output resolution WIDTHxHEIGHT (auto-detected if unset)
+  --gamescope-game=W    Internal game render resolution WIDTHxHEIGHT
+  --gamescope-vrr       Enable Adaptive Sync / VRR (--adaptive-sync)
+  --no-gamescope-vrr    Disable configured Adaptive Sync / VRR
+  --gamescope-hdr       Enable HDR (--hdr-enabled)
+  --no-gamescope-hdr    Disable configured HDR
+  --gamescope-mangohud  Enable MangoHud inside Gamescope (--mangoapp)
+  --no-gamescope-mangohud  Disable MangoHud inside Gamescope
+
+SUBCOMMANDS:
+  info                                System report: GPU, driver, NGX/DLSS, Steam, display
+  modes                               Profiles, env vars, priority rules
+  overrides                           List per-game AppID overrides
+  set <appid> <profiles>              Save per-game override
+  unset <appid>                       Remove per-game override
+  alias set|unset|list ...            Manage named aliases
+  link <name> [profiles]              Create ra-<name> symlink
+  unlink <name> [--purge]             Remove symlink (and alias with --purge)
+  links                               List ra symlinks
+  diff <a> <b>                        Compare env vars of two profile strings
+  dll list|backup|swap|restore ...    DLSS DLL management (with PE64 validation)
+  autotune <appid> [--dir p] [--yes]  Inspect game dir (DLSS/Streamline/DX12) & suggest profile
+  export [file] / import <file>       Export or import config (--merge | --replace)
+  migrate [--dry-run]                 Migrate legacy Ra/Helios config to ra.conf
+  version, help
+
+COMMON USE CASES:
+  1. Launch with the saved per-game/default profile:
+     ra -- %command%
+  2. Balanced vendor-aware profile, without requesting ray tracing:
+     ra --balanced --no-rt -- %command%
+  3. AMD/Intel: use cross-vendor VKD3D options; NVIDIA-only cache/NVAPI settings are skipped:
+     ra --balanced -- %command%
+  4. Start from the aggressive preset, then remove RT and DLSS:
+     ra --profile=ultra,-rt,-dlss -- %command%
+  5. Save a profile for one Steam AppID, then use the normal launch command:
+     ra set 1091500 "auto,-rt"
+     ra -- %command%
+  6. Enable the native Vulkan HUD (or use auto to select an installed overlay):
+     ra --overlay=native -- %command%
+  7. Capture the cursor with Gamescope; put all Ra flags before the separator:
+     ra --mouse-fix --gamescope-mode=fullscreen -- %command%
+  8. Try Proton's native Wayland mode (does not force cursor capture):
+     ra --mouse-fix=wayland -- %command%
+  9. Inspect detection and preview the exact environment before launching:
+     ra info
+     ra --dry-run --verbose --auto -- %command%
+
+CONFIGURATION:
+  Config: ~/.config/ra/ra.conf (or $XDG_CONFIG_HOME/ra/ra.conf).
+  Set RA_GPU_VENDOR="amd" or "intel" there to override detection on hybrid systems.
+  Use 'ra modes' for the full profile list and environment variables.
+EOF
+}
+
+_GAMESCOPE_HELP_CACHE=""
+# True if the installed gamescope lists the given option in --help.
+gamescope_supports() {
+    local flag="$1"
+    if [[ -z "$_GAMESCOPE_HELP_CACHE" ]]; then
+        _GAMESCOPE_HELP_CACHE=$(gamescope --help 2>&1 || true)
+    fi
+    grep -qE -- "(^|[[:space:],])${flag}([[:space:],=]|\$)" <<< "$_GAMESCOPE_HELP_CACHE"
+}
+
+validate_resolution() {
+    [[ "$1" =~ ^[0-9]+x[0-9]+$ ]]
+}
+
+# Prints the current monitor mode as WIDTHxHEIGHT, using wlr-randr on Wayland or xrandr on X11.
+detect_display_resolution() {
+    local out res=""
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wlr-randr >/dev/null 2>&1; then
+        out=$(wlr-randr 2>/dev/null || true)
+        res=$(awk '/\(current\)/ { print $1; exit }' <<< "$out")
+    fi
+    if [[ -z "$res" && -n "${DISPLAY:-}" ]] && command -v xrandr >/dev/null 2>&1; then
+        out=$(xrandr --current 2>/dev/null || true)
+        res=$(awk '
+            / connected/ { is_primary = ($0 ~ / primary /) }
+            /^ +[0-9]+x[0-9]+/ && /\*/ {
+                mode = $1
+                sub(/[^0-9x].*$/, "", mode)
+                if (is_primary) { print mode; exit }
+                if (fallback == "") fallback = mode
+            }
+            END { if (!is_primary && fallback != "") print fallback }
+        ' <<< "$out")
+    fi
+    [[ -n "$res" ]] || return 1
+    validate_resolution "$res" || return 1
+    echo "$res"
+}
+
+is_truthy() {
+    case "${1,,}" in
+        1|true|yes|on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Applies --mouse-fix (gamescope wrapper or native Wayland Proton). Operates on caller's game_cmd.
+apply_mouse_fix() {
+    if is_competitive_game; then
+        die "--mouse-fix is blocked for known competitive AppIDs (anticheat). Use --unsafe to override."
+    fi
+
+    local fix_mode="${MOUSE_FIX_MODE_OVERRIDE:-${CONFIG[RA_MOUSE_FIX_MODE]:-gamescope}}"
+    if [[ "$fix_mode" == "wayland" ]]; then
+        PROFILE_VARS_RESULT+=("PROTON_ENABLE_WAYLAND=1")
+        log_warn "--mouse-fix=wayland only sets PROTON_ENABLE_WAYLAND=1; it does not force cursor capture and may not fix game input."
+        return 0
+    elif [[ "$fix_mode" != "gamescope" ]]; then
+        die "RA_MOUSE_FIX_MODE must be gamescope or wayland (got '$fix_mode')"
+    fi
+
+    command -v gamescope >/dev/null 2>&1 \
+        || die "--mouse-fix cannot launch the game: Gamescope is missing from PATH. Install Gamescope or remove --mouse-fix."
+    gamescope_supports "--force-grab-cursor" \
+        || die "This gamescope does not list --force-grab-cursor; --mouse-fix cannot be applied"
+
+    local mode="${GS_MODE_OVERRIDE:-${CONFIG[RA_GAMESCOPE_MODE]:-fullscreen}}"
+    local scale="${GS_SCALE_OVERRIDE:-${CONFIG[RA_GAMESCOPE_SCALE]:-none}}"
+    local output="${GS_OUTPUT_OVERRIDE:-${CONFIG[RA_GAMESCOPE_OUTPUT]:-}}"
+    local game_res="${GS_GAME_OVERRIDE:-${CONFIG[RA_GAMESCOPE_GAME]:-}}"
+    local sens="${GS_SENS_OVERRIDE:-${CONFIG[RA_GAMESCOPE_SENSITIVITY]:-}}"
+    local fps="${GS_FPS_OVERRIDE:-${CONFIG[RA_GAMESCOPE_FPS]:-}}"
+    local unfocused_fps="${GS_UNFOCUSED_FPS_OVERRIDE:-${CONFIG[RA_GAMESCOPE_UNFOCUSED_FPS]:-}}"
+    local vrr="${GS_VRR_OVERRIDE:-${CONFIG[RA_GAMESCOPE_ADAPTIVE_SYNC]:-}}"
+    local hdr="${GS_HDR_OVERRIDE:-${CONFIG[RA_GAMESCOPE_HDR]:-}}"
+    local mangohud="${GS_MANGOHUD_OVERRIDE:-${CONFIG[RA_GAMESCOPE_MANGOHUD]:-}}"
+    local -a gs_args=()
+
+    if [[ -z "$output" ]]; then
+        output=$(detect_display_resolution || true)
+    fi
+    if [[ -n "$output" ]]; then
+        validate_resolution "$output" || die "RA_GAMESCOPE_OUTPUT must look like 2560x1440 (got '$output')"
+        gs_args+=(-W "${output%x*}" -H "${output#*x}")
+    else
+        log_warn "Monitor resolution unknown. Gamescope will use its default (1280x720), which can show black bars. Set RA_GAMESCOPE_OUTPUT."
+    fi
+
+    if [[ -n "$game_res" ]]; then
+        validate_resolution "$game_res" || die "RA_GAMESCOPE_GAME must look like 1920x1080 (got '$game_res')"
+        gs_args+=(-w "${game_res%x*}" -h "${game_res#*x}")
+    fi
+
+    if [[ -n "$sens" ]]; then
+        [[ "$sens" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v s="$sens" 'BEGIN { exit !(s > 0) }' \
+            || die "RA_GAMESCOPE_SENSITIVITY must be a positive number (got '$sens')"
+        gamescope_supports "-s" || die "This gamescope has no -s option; RA_GAMESCOPE_SENSITIVITY is not available"
+        gs_args+=(-s "$sens")
+    fi
+
+    if [[ -n "$fps" ]]; then
+        [[ "$fps" =~ ^[1-9][0-9]*$ ]] || die "RA_GAMESCOPE_FPS must be a positive integer (got '$fps')"
+        gamescope_supports "-r" || die "This gamescope has no -r option; RA_GAMESCOPE_FPS is not available"
+        gs_args+=(-r "$fps")
+    fi
+
+    if [[ -n "$unfocused_fps" ]]; then
+        [[ "$unfocused_fps" =~ ^[1-9][0-9]*$ ]] || die "RA_GAMESCOPE_UNFOCUSED_FPS must be a positive integer (got '$unfocused_fps')"
+        gamescope_supports "-o" || die "This gamescope has no -o option; RA_GAMESCOPE_UNFOCUSED_FPS is not available"
+        gs_args+=(-o "$unfocused_fps")
+    fi
+
+    if is_truthy "$vrr"; then
+        gamescope_supports "--adaptive-sync" || die "This gamescope has no --adaptive-sync option; RA_GAMESCOPE_ADAPTIVE_SYNC is not available"
+        gs_args+=(--adaptive-sync)
+    fi
+
+    if is_truthy "$hdr"; then
+        gamescope_supports "--hdr-enabled" || die "This gamescope has no --hdr-enabled option; RA_GAMESCOPE_HDR is not available"
+        gs_args+=(--hdr-enabled)
+    fi
+
+    if is_truthy "$mangohud"; then
+        gamescope_supports "--mangoapp" || die "This gamescope has no --mangoapp option; RA_GAMESCOPE_MANGOHUD is not available"
+        gs_args+=(--mangoapp)
+    fi
+
+    case "$scale" in
+        none) ;;
+        integer|stretch)
+            gamescope_supports "-S" || die "This gamescope has no -S option; RA_GAMESCOPE_SCALE=$scale is not available"
+            gs_args+=(-S "$scale") ;;
+        fsr|nis)
+            gamescope_supports "-F" || die "This gamescope has no -F option; RA_GAMESCOPE_SCALE=$scale is not available"
+            gs_args+=(-F "$scale") ;;
+        *) die "RA_GAMESCOPE_SCALE must be none, integer, stretch, fsr or nis (got '$scale')" ;;
+    esac
+
+    case "$mode" in
+        fullscreen)
+            gamescope_supports "-f" || die "This gamescope has no -f option (fullscreen)"
+            gs_args+=(-f) ;;
+        borderless)
+            gamescope_supports "-b" || die "This gamescope has no -b option (borderless)"
+            gs_args+=(-b) ;;
+        windowed) ;;
+        *) die "RA_GAMESCOPE_MODE must be fullscreen, borderless or windowed (got '$mode')" ;;
+    esac
+
+    local -a inner_env=() outer_env=()
+    local env_var
+    for env_var in "${PROFILE_VARS_RESULT[@]}"; do
+        case "$env_var" in
+            VK_INSTANCE_LAYERS=*|VK_LAYER_PATH=*) inner_env+=("$env_var") ;;
+            *) outer_env+=("$env_var") ;;
+        esac
+    done
+    PROFILE_VARS_RESULT=("${outer_env[@]}")
+    if (( ${#inner_env[@]} > 0 )); then
+        game_cmd=(env -u VK_INSTANCE_LAYERS -u VK_LAYER_PATH gamescope "${gs_args[@]}" \
+            --force-grab-cursor -- env -- "${inner_env[@]}" "${game_cmd[@]}")
+    else
+        game_cmd=(gamescope "${gs_args[@]}" --force-grab-cursor -- "${game_cmd[@]}")
+    fi
+    log_warn "--mouse-fix is experimental: the game runs inside gamescope (mode=$mode, scale=$scale)."
+}
+
+# DLSS / NGX helpers
+
+find_host_ngx_dir() {
+    local -a candidates=()
+    [[ -n "${CONFIG[RA_NGX_LIB_DIR]:-}" ]] && candidates+=("${CONFIG[RA_NGX_LIB_DIR]}")
+    candidates+=(
+        "/usr/lib/nvidia/wine"
+        "/usr/lib64/nvidia/wine"
+        "/usr/lib/x86_64-linux-gnu/nvidia/wine"
+        "/usr/local/lib/nvidia/wine"
+    )
+    local d
+    for d in "${candidates[@]}"; do
+        if [[ -f "$d/_nvngx.dll" || -f "$d/nvngx.dll" ]]; then
+            echo "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+ensure_ngx_libs() {
+    local host_dir
+    if ! host_dir=$(find_host_ngx_dir); then
+        log_warn "DLSS: no host _nvngx.dll/nvngx.dll found (checked standard paths and RA_NGX_LIB_DIR)"
+        return 0
+    fi
+    local compat="${STEAM_COMPAT_DATA_PATH:-}"
+    [[ -n "$compat" && -d "$compat/pfx/drive_c/windows/system32" ]] || return 0
+    local sys32="$compat/pfx/drive_c/windows/system32"
+    local dll
+    for dll in _nvngx.dll nvngx.dll; do
+        if [[ -f "$host_dir/$dll" && ! -e "$sys32/$dll" ]]; then
+            if $DRY_RUN; then
+                log_info "[dry-run] would link $host_dir/$dll -> $sys32/$dll"
+            else
+                ln -sf "$host_dir/$dll" "$sys32/$dll" 2>/dev/null || log_warn "DLSS: failed to link $dll into prefix"
+            fi
+        fi
+    done
+}
+
+resolve_dlss_drs_setting() {
+    local preset="${1:-}"
+    [[ -n "$preset" ]] || return 0
+    case "${preset,,}" in
+        preset_a) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_a" ;;
+        preset_b) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_b" ;;
+        preset_c) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_c" ;;
+        preset_d) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_d" ;;
+        preset_e) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_e" ;;
+        preset_f) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_f" ;;
+        preset_j) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_j" ;;
+        preset_k|transformer) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_k" ;;
+        latest) echo "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_latest" ;;
+        *) echo "$preset" ;;
+    esac
+}
+
+detect_app_proton_tool() {
+    local appid="$1"
+    [[ -n "$appid" ]] || return 0
+    local steam_root vdf tool
+    for steam_root in \
+        "$HOME/.local/share/Steam" \
+        "$HOME/.steam/steam" \
+        "$HOME/.steam/root" \
+        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+        vdf="$steam_root/config/config.vdf"
+        [[ -f "$vdf" ]] || continue
+        tool=$(awk -v target="$appid" '
+            /"CompatToolMapping"/ { inmap=1; depth=0; next }
+            inmap && /\{/ { depth++; next }
+            inmap && /\}/ {
+                depth--
+                if (depth <= 0) { inmap=0; app="" }
+                next
+            }
+            inmap && depth == 1 && /^[[:space:]]*"[0-9]+"[[:space:]]*$/ {
+                app=$1; gsub(/"/, "", app); next
+            }
+            inmap && depth == 2 && app == target && /"name"/ {
+                line=$0
+                sub(/.*"name"[[:space:]]*"/, "", line)
+                sub(/".*/, "", line)
+                print line
+                exit
+            }
+        ' "$vdf")
+        if [[ -n "$tool" ]]; then
+            echo "$tool"
+            return 0
+        fi
+    done
+}
+
+apply_dlss_enhancements() {
+    local expanded="$1"
+    local gpu_tier="${2:-none}"
+    local has_dlss=false has_upgrade=false p
+    for p in $expanded; do
+        [[ "$p" == "dlss" ]] && has_dlss=true
+        [[ "$p" == "dlss_upgrade" ]] && has_upgrade=true
+    done
+
+    if [[ "$(gpu_vendor_from_tier "$gpu_tier")" != "nvidia" ]]; then
+        if $has_dlss || $has_upgrade; then
+            log_warn "DLSS/NGX profiles require an NVIDIA GPU; skipping host NGX integration"
+        fi
+        return 0
+    fi
+
+    if $has_dlss; then
+        ensure_ngx_libs
+        local preset="${CONFIG[RA_DLSS_PRESET]:-}"
+        if [[ -n "$preset" ]]; then
+            local drs
+            drs=$(resolve_dlss_drs_setting "$preset")
+            [[ -n "$drs" ]] && PROFILE_VARS_RESULT+=("DXVK_NVAPI_DRS_SETTINGS=$drs")
+        fi
+    fi
+
+    if $has_upgrade; then
+        local appid tool
+        appid=$(detect_appid)
+        tool=$(detect_app_proton_tool "$appid")
+        if [[ -n "$tool" && ! "$tool" =~ (GE-Proton|Proton-CachyOS|Proton-EM) ]]; then
+            log_warn "dlss_upgrade: compat tool '$tool' may ignore PROTON_DLSS_UPGRADE (GE-Proton, Proton-CachyOS, or Proton-EM recommended)"
+        fi
+    fi
+}
+
+apply_overlay() {
+    local expanded="$1"
+    local gpu_tier="$2"
+    local mode="${OVERLAY_MODE:-${CONFIG[RA_OVERLAY]:-}}"
+    [[ -z "$mode" || "$mode" == "0" || "$mode" == "off" ]] && return 0
+
+    if [[ "$mode" == "auto" ]]; then
+        if command -v mangohud >/dev/null 2>&1; then
+            mode="mangohud"
+        else
+            mode="native"
+        fi
+    fi
+
+    case "$mode" in
+        mangohud)
+            command -v mangohud >/dev/null 2>&1 || die "--overlay=mangohud requires mangohud in PATH (or use --overlay=native)"
+            local label="ra:${expanded// /,}(${gpu_tier})"
+            if [[ -n "${CONFIG[RA_DLSS_PRESET]:-}" ]]; then
+                local safe_preset="${CONFIG[RA_DLSS_PRESET]//[,=]/_}"
+                label="${label}[DLSS:${safe_preset}]"
+            fi
+            if [[ -z "${MANGOHUD_CONFIG:-}" ]]; then
+                local -a mango_options=(
+                    fps
+                    fps_metrics=avg,0.01
+                    frametime
+                    frame_timing=1
+                    histogram
+                    cpu_stats
+                    cpu_temp
+                    cpu_power
+                    cpu_mhz
+                    core_load
+                    core_bars
+                    gpu_stats
+                    gpu_temp
+                    gpu_power
+                    gpu_core_clock
+                    gpu_mem_clock
+                    gpu_mem_temp
+                    gpu_fan
+                    gpu_voltage
+                    gpu_name
+                    vram
+                    ram
+                    swap
+                    procmem
+                    io_read
+                    io_write
+                    throttling_status
+                    vulkan_driver
+                    wine
+                    engine_version
+                    resolution
+                    refresh_rate
+                    gamemode
+                    fsr
+                    hdr
+                    graphs=gpu_load,cpu_load,vram,ram,cpu_temp,gpu_temp
+                    position=top-left
+                    table_columns=2
+                    font_size=22
+                    background_alpha=0.45
+                    round_corners=8
+                    cpu_color=2E97CB
+                    gpu_color=2E9762
+                    ram_color=C26693
+                    vram_color=AD64C1
+                    toggle_hud=Shift_R+F12
+                    toggle_hud_position=Shift_R+F11
+                )
+                local IFS=,
+                PROFILE_VARS_RESULT+=("MANGOHUD_CONFIG=${mango_options[*]},custom_text=${label}")
+            fi
+            local fix_mode="${MOUSE_FIX_MODE_OVERRIDE:-${CONFIG[RA_MOUSE_FIX_MODE]:-gamescope}}"
+            if $MOUSE_FIX && [[ "$fix_mode" == "gamescope" ]]; then
+                if [[ "$GS_MANGOHUD_OVERRIDE" == "0" ]]; then
+                    :
+                elif gamescope_supports "--mangoapp"; then
+                    GS_MANGOHUD_OVERRIDE="1"
+                else
+                    log_warn "Gamescope lacks --mangoapp; running MangoHud inside Gamescope instead"
+                    game_cmd=(mangohud "${game_cmd[@]}")
+                fi
+            else
+                game_cmd=(mangohud "${game_cmd[@]}")
+            fi
+            ;;
+        native)
+            local overlay_layer_dir=""
+            local default_layer_dir="${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/explicit_layer.d"
+            local candidate
+            local -a system_layer_dirs=()
+            if [[ ${RA_VULKAN_SYSTEM_DIRS+x} ]]; then
+                IFS=: read -r -a system_layer_dirs <<< "$RA_VULKAN_SYSTEM_DIRS"
+            else
+                system_layer_dirs=(
+                    "/usr/local/share/vulkan/explicit_layer.d"
+                    "/usr/share/vulkan/explicit_layer.d"
+                )
+            fi
+            for candidate in \
+                "${RA_OVERLAY_LAYER_DIR:-}" \
+                "$default_layer_dir" \
+                "$HOME/.local/share/vulkan/explicit_layer.d" \
+                "${system_layer_dirs[@]}"; do
+                if [[ -n "$candidate" \
+                    && -f "$candidate/libra_overlay.so" \
+                    && -f "$candidate/VkLayer_ra_overlay.json" ]]; then
+                    overlay_layer_dir="$candidate"
+                    break
+                fi
+            done
+
+            if [[ -n "$overlay_layer_dir" ]]; then
+                local instance_layers="${VK_INSTANCE_LAYERS:-}"
+                if [[ -n "${VK_LAYER_PATH:-}" \
+                    || -n "${RA_OVERLAY_LAYER_DIR:-}" \
+                    || "$overlay_layer_dir" != "$default_layer_dir" ]]; then
+                    local layer_path="$overlay_layer_dir"
+                    [[ -n "${VK_LAYER_PATH:-}" ]] && layer_path+=":$VK_LAYER_PATH"
+                    local default_path
+                    for default_path in \
+                        "$default_layer_dir" \
+                        "$HOME/.local/share/vulkan/explicit_layer.d" \
+                        "/usr/local/share/vulkan/explicit_layer.d" \
+                        "/usr/share/vulkan/explicit_layer.d" \
+                        "/etc/vulkan/explicit_layer.d"; do
+                        if [[ -d "$default_path" && ":$layer_path:" != *":$default_path:"* ]]; then
+                            layer_path+=":$default_path"
+                        fi
+                    done
+                    PROFILE_VARS_RESULT+=("VK_LAYER_PATH=$layer_path")
+                fi
+                case ":$instance_layers:" in
+                    *:VK_LAYER_RA_overlay:*) ;;
+                    *)
+                        [[ -n "$instance_layers" ]] && instance_layers+=":"
+                        instance_layers+="VK_LAYER_RA_overlay"
+                        ;;
+                esac
+                PROFILE_VARS_RESULT+=("VK_INSTANCE_LAYERS=$instance_layers")
+                PROFILE_VARS_RESULT+=("DXVK_HUD=")
+                PROFILE_VARS_RESULT+=("VKD3D_HUD=")
+            else
+                PROFILE_VARS_RESULT+=("DXVK_HUD=fps,frametimes,gpuload,memory,api,compiler,version")
+                PROFILE_VARS_RESULT+=("VKD3D_HUD=fps,memory,api")
+                log_warn "Ra's native Vulkan HUD is not installed; using DXVK_HUD fallback (VKD3D-Proton is not covered)."
+            fi
+            if [[ "$(gpu_vendor_from_tier "$gpu_tier")" == "nvidia" ]]; then
+                PROFILE_VARS_RESULT+=("PROTON_DLSS_INDICATOR=1")
+            fi
+            ;;
+        *)
+            die "Invalid --overlay / RA_OVERLAY mode: '$mode' (use auto, mangohud, or native)"
+            ;;
+    esac
+}
+
+execute_game() {
+    local profiles_str="$1"
+    shift
+    local game_cmd=("$@")
+
+    if ! $DRY_RUN; then
+        mkdir -p "$CACHE_DIR" 2>/dev/null || log_warn "Failed to create cache dir: $CACHE_DIR"
+    fi
+
+    local gpu_tier battery_profile expanded
+    gpu_tier=$(detect_gpu_tier)
+    battery_profile="${CONFIG[RA_BATTERY_PROFILE]:-}"
+    expanded=$(expand_profiles "$profiles_str" "$gpu_tier" "$battery_profile")
+    expanded=$(filter_unsafe_base_profiles "$expanded")
+
+    profile_vars "$expanded" "$gpu_tier"
+    apply_dlss_enhancements "$expanded" "$gpu_tier"
+    apply_overlay "$expanded" "$gpu_tier"
+
+    if $MOUSE_FIX; then
+        apply_mouse_fix
+    fi
+
+    if $DRY_RUN || $VERBOSE; then
+        log_verbose "Resolved profiles: $profiles_str"
+        log_verbose "GPU tier: $gpu_tier"
+        log_verbose "Expanded base profiles: $expanded"
+        log_verbose "Environment variables:"
+        local v
+        for v in "${PROFILE_VARS_RESULT[@]}"; do
+            log_verbose "  $v"
+        done
+        log_verbose "Command: $(printf '%q ' "${game_cmd[@]}")"
+    fi
+
+    if $DRY_RUN; then
+        if (( ${#PROFILE_VARS_RESULT[@]} > 0 )); then
+            printf '[ra] DRY-RUN: would exec env --'
+        else
+            printf '[ra] DRY-RUN: would exec'
+        fi
+        local v arg
+        for v in "${PROFILE_VARS_RESULT[@]}"; do
+            if [[ "$v" == *[[:space:]]* ]]; then
+                printf ' %q' "$v"
+            else
+                printf ' %s' "$v"
+            fi
+        done
+        for arg in "${game_cmd[@]}"; do
+            printf ' %q' "$arg"
+        done
+        printf '\n'
+        return 0
+    fi
+
+    local -a env_args=("${PROFILE_VARS_RESULT[@]}")
+    if (( ${#env_args[@]} > 0 )); then
+        exec env -- "${env_args[@]}" "${game_cmd[@]}"
+    else
+        exec "${game_cmd[@]}"
+    fi
+}
+
+report_steam_helios_options() {
+    local f found=0 base
+    local -a roots=(
+        "$HOME/.local/share/Steam/userdata"
+        "$HOME/.steam/steam/userdata"
+        "$HOME/.steam/root/userdata"
+        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/userdata"
+    )
+    for base in "${roots[@]}"; do
+        [[ -d "$base" ]] || continue
+        for f in "$base"/*/config/localconfig.vdf; do
+            [[ -f "$f" ]] || continue
+            if grep -qi 'helios' "$f" 2>/dev/null; then
+                found=1
+                log_warn "Steam launch options in $f still reference 'helios':"
+                grep -i 'helios' "$f" | sed 's/^[[:space:]]*/    /' >&2
+            fi
+        done
+    done
+    if [[ $found -eq 1 ]]; then
+        log_warn "Edit those launch options in Steam and replace 'helios' with 'ra'. Ra does not edit Steam files."
+    fi
+}
+
+cmd_migrate() {
+    local src="$LEGACY_CONFIG_FILE" dst="$CONFIG_FILE"
+    report_steam_helios_options
+    if [[ ! -f "$src" ]]; then
+        log_info "No legacy config found at $src"
+        return 0
+    fi
+    if [[ -f "$dst" ]]; then
+        die "$dst already exists; not overwriting. Move it aside or merge by hand."
+    fi
+    if $DRY_RUN; then
+        log_info "[dry-run] would create $dst from $src with HELIOS_* keys renamed to RA_*"
+        return 0
+    fi
+
+    local -a out=()
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" =~ ^([[:space:]]*)(RA|HELIOS)_([A-Za-z0-9_]+)=(.*)$ ]]; then
+            local key_suffix="${BASH_REMATCH[3]}"
+            out+=("${BASH_REMATCH[1]}RA_${key_suffix}=${BASH_REMATCH[4]}")
+        else
+            out+=("$line")
+        fi
+    done < "$src"
+    _write_config_locked "$dst" "${out[@]}"
+    log_info "Created $dst (legacy $src left untouched)"
+}
+
+main() {
+    parse_global_flags "$@"
+    set -- "${REMAINING_ARGS[@]}"
+
+    if [[ -n "${CONFIG_OVERRIDE:-}" && ! -f "$CONFIG_OVERRIDE" ]]; then
+        die "Config file not found: $CONFIG_OVERRIDE"
+    fi
+    load_config "${CONFIG_OVERRIDE:-$CONFIG_FILE}"
+    if [[ -z "${CONFIG_OVERRIDE:-}" && ! -f "$CONFIG_FILE" && -f "$LEGACY_CONFIG_FILE" ]]; then
+        load_config "$LEGACY_CONFIG_FILE"
+        log_warn "Reading legacy config $LEGACY_CONFIG_FILE. Run 'ra migrate' to create $CONFIG_FILE."
+    fi
+
+    local first_arg="${1:-}"
+    case "$first_arg" in
+        info) cmd_scan; return 0 ;;
+        scan|doctor) warn_deprecated "$first_arg" "info"; cmd_scan; return 0 ;;
+        modes) cmd_modes; return 0 ;;
+        profiles) warn_deprecated "$first_arg" "modes"; cmd_modes; return 0 ;;
+        dll) shift; cmd_dll "$@"; return 0 ;;
+        set) shift; cmd_set "$@"; return 0 ;;
+        unset) shift; cmd_unset "$@"; return 0 ;;
+        overrides) cmd_games; return 0 ;;
+        games) warn_deprecated "$first_arg" "overrides"; cmd_games; return 0 ;;
+        alias) shift; cmd_alias "$@"; return 0 ;;
+        link) shift; cmd_link "$@"; return 0 ;;
+        unlink) shift; cmd_unlink "$@"; return 0 ;;
+        links) cmd_links; return 0 ;;
+        diff) shift; cmd_diff "$@"; return 0 ;;
+        export) shift; cmd_export "$@"; return 0 ;;
+        import) shift; cmd_import "$@"; return 0 ;;
+        autotune) shift; cmd_autotune "$@"; return 0 ;;
+        version|--version|-V) cmd_version; return 0 ;;
+        help|--help|-h) cmd_help; return 0 ;;
+        migrate) shift; cmd_migrate "$@"; return 0 ;;
+        run) warn_deprecated "run" "<flags> -- <command>"; shift ;;
+        "") die "No command provided. Use 'ra --help' for usage." ;;
+    esac
+
+    parse_wrapper_args "$@"
+
+    local cli_profile=""
+    local -a new_wrapper=()
+    local i=0 arg
+    while (( i < ${#WRAPPER_ARGS[@]} )); do
+        arg="${WRAPPER_ARGS[$i]}"
+        if [[ "$arg" == --profile=* ]]; then
+            local val="${arg#*=}"
+            cli_profile="${cli_profile:+${cli_profile},}${val}"
+        elif [[ "$arg" == "--profile" ]]; then
+            if (( i + 1 < ${#WRAPPER_ARGS[@]} )); then
+                i=$((i + 1))
+                local val="${WRAPPER_ARGS[$i]}"
+                cli_profile="${cli_profile:+${cli_profile},}${val}"
+            else
+                die "--profile requires a value"
+            fi
+        else
+            new_wrapper+=("$arg")
+        fi
+        i=$((i + 1))
+    done
+    WRAPPER_ARGS=("${new_wrapper[@]}")
+
+    local direct_profiles
+    direct_profiles=$(parse_direct_flags)
+
+    if [[ -n "$cli_profile" && -n "$direct_profiles" ]]; then
+        cli_profile="${cli_profile},${direct_profiles}"
+    elif [[ -z "$cli_profile" ]]; then
+        cli_profile="$direct_profiles"
+    fi
+
+    local alias_name appid resolved_profiles
+    alias_name=$(get_invocation_alias)
+    appid=$(detect_appid)
+    if [[ -n "$cli_profile" && ! "$cli_profile" =~ (^|,)[+]?[A-Za-z0-9_] ]]; then
+        local base_profiles
+        base_profiles=$(resolve_profiles "" "$alias_name" "$appid")
+        resolved_profiles="${base_profiles},${cli_profile}"
+    else
+        resolved_profiles=$(resolve_profiles "$cli_profile" "$alias_name" "$appid")
+    fi
+
+    [[ ${#GAME_COMMAND[@]} -gt 0 ]] || die "No game command provided (use -- separator or provide command)"
+
+    execute_game "$resolved_profiles" "${GAME_COMMAND[@]}"
+}
+
+main "$@"

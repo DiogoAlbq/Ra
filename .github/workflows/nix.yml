@@ -1,0 +1,95 @@
+name: Nix Flake CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'crates/**/Cargo.toml'
+      - 'overlay/Cargo.toml'
+      - 'overlay/Cargo.lock'
+      - '*.nix'
+  pull_request:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'crates/**/Cargo.toml'
+      - 'overlay/Cargo.toml'
+      - 'overlay/Cargo.lock'
+      - '*.nix'
+
+jobs:
+  nix:
+    name: Nix Flake Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v12
+
+      - name: Configure Nix cache
+        uses: DeterminateSystems/magic-nix-cache-action@v5
+
+      - name: Check flake
+        run: nix flake check --no-build
+
+      - name: Build flake (default package)
+        run: nix build .#ra --no-link
+
+      - name: Build Rust workspace
+        run: nix build .#ra-rust-all --no-link
+
+      - name: Build Vulkan overlay
+        run: nix build .#ra-horus-overlay --no-link
+
+      - name: Test devShell
+        run: nix develop --command true
+
+  nixos-tests:
+    name: NixOS Module Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v12
+
+      - name: Configure Nix cache
+        uses: DeterminateSystems/magic-nix-cache-action@v5
+
+      - name: Test NixOS module evaluation
+        run: |
+          nix eval --raw '.#nixosModules.default' --apply 'builtins.toJSON' | jq -e '.options.programs.ra.enable.type == "boolean"'
+          nix eval --raw '.#nixosModules.default' --apply 'builtins.toJSON' | jq -e '.options.programs.ra.enableHorusOverlay.type == "boolean"'
+
+      - name: Test Home Manager module evaluation
+        run: |
+          nix eval --raw '.#homeManagerModules.default' --apply 'builtins.toJSON' | jq -e '.options.programs.ra.enable.type == "boolean"'
+          nix eval --raw '.#homeManagerModules.default' --apply 'builtins.toJSON' | jq -e '.options.programs.ra.enableHorusOverlay.type == "boolean"'
+
+  format:
+    name: Nix Format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v12
+
+      - name: Check formatting
+        run: nix run nixpkgs#nixpkgs-fmt -- --check

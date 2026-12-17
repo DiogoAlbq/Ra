@@ -1,0 +1,5 @@
+# Nix formatter configuration
+# https://github.com/serokell/nixfmt
+
+width = 80
+indent = 2

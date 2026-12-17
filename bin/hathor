@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-list}" in
+  list)
+    shift
+    exec "$ROOT_DIR/helios" games "$@"
+    ;;
+  check)
+    [[ $# -eq 2 && "$2" =~ ^[0-9]+$ ]] || { echo 'Usage: hathor check <appid>' >&2; exit 2; }
+    appid="$2"; found=0
+    while IFS= read -r root; do
+      [[ -d "$root" ]] || { echo "library: Missing or unmounted ($root)"; continue; }
+      manifest="$root/appmanifest_${appid}.acf"
+      if [[ -f "$manifest" ]]; then echo "appid: Supported ($appid)"; echo "manifest: $manifest"; found=1; else echo "library: Available, AppID absent ($root)"; fi
+    done < <(printf '%s\n' "${STEAM_LIBRARY_DIRS:-$HOME/.local/share/Steam/steamapps}")
+    (( found )) || { echo "hathor: AppID $appid was not found" >&2; exit 1; }
+    ;;
+  *) echo 'Usage: hathor {list|check <appid>}' >&2; exit 2 ;;
+esac

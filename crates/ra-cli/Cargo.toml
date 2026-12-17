@@ -1,0 +1,56 @@
+[package]
+name = "ra-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ra-core = { path = "../ra-core" }
+ra-telemetry = { path = "../ra-telemetry" }
+ra-diag = { path = "../ra-diag" }
+ra-session = { path = "../ra-session" }
+ra-bench = { path = "../ra-bench" }
+ra-dll = { path = "../ra-dll" }
+ra-proton = { path = "../ra-proton" }
+
+[[bin]]
+name = "ra-rust"
+path = "src/main.rs"
+
+[[bin]]
+name = "thoth"
+path = "src/bin/thoth.rs"
+
+[[bin]]
+name = "khepri"
+path = "src/bin/khepri.rs"
+
+[[bin]]
+name = "seshat"
+path = "src/bin/seshat.rs"
+
+[[bin]]
+name = "sopdu"
+path = "src/bin/sopdu.rs"
+
+[[bin]]
+name = "maat"
+path = "src/bin/maat.rs"
+[[bin]]
+name = "khnum"
+path = "src/bin/khnum.rs"
+[[bin]]
+name = "ptah"
+path = "src/bin/ptah.rs"
+[[bin]]
+name = "wadjet"
+path = "src/bin/wadjet.rs"
+[[bin]]
+name = "shu"
+path = "src/bin/shu.rs"
+[[bin]]
+name = "horus"
+path = "src/bin/horus.rs"
+[[bin]]
+name = "hathor"
+path = "src/bin/hathor.rs"

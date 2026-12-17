@@ -288,7 +288,7 @@ test_wrapper_basic() {
     setup_test_env
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local output
-    output=$("$RA_BIN" --auto --full --dry-run -- echo "test game" 2>&1) || return 1
+    output=$("$RA_BIN" --auto --ultra --dry-run -- echo "test game" 2>&1) || return 1
     assert_contains "$output" "DRY-RUN"
     assert_contains "$output" "VKD3D_CONFIG=dxr"
     assert_contains "$output" "PROTON_ENABLE_NVAPI=1"
@@ -355,7 +355,7 @@ test_wrapper_repeated_profile_flags_combine() {
     setup_test_env
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local output
-    output=$("$RA_BIN" --profile=full --profile=-rt --dry-run -- echo test 2>&1) || return 1
+    output=$("$RA_BIN" --profile=ultra --profile=-rt --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "PROTON_ENABLE_NVAPI=1"
     assert_not_contains "$output" "VKD3D_CONFIG=dxr"
     teardown_test_env
@@ -1921,7 +1921,6 @@ test_performance_profiles() {
     min_output=$("$RA_BIN" --performance --verbose --dry-run -- echo test 2>&1) || return 1
     auto_output=$("$RA_BIN" --auto --verbose --dry-run -- echo test 2>&1) || return 1
     med_output=$("$RA_BIN" --balanced --verbose --dry-run -- echo test 2>&1) || return 1
-    full_output=$("$RA_BIN" --full --verbose --dry-run -- echo test 2>&1) || return 1
     max_output=$("$RA_BIN" --quality --verbose --dry-run -- echo test 2>&1) || return 1
     ultra_output=$("$RA_BIN" --ultra --verbose --dry-run -- echo test 2>&1) || return 1
     legacy_max_output=$("$RA_BIN" --maxpf --verbose --dry-run -- echo test 2>&1) || return 1
@@ -1931,9 +1930,6 @@ test_performance_profiles() {
     assert_eq \
         "$(sed -n 's/.*Expanded base profiles: //p' <<< "$min_output")" \
         "$(sed -n 's/.*Expanded base profiles: //p' <<< "$auto_output")"
-    assert_eq \
-        "$(sed -n 's/.*Expanded base profiles: //p' <<< "$med_output")" \
-        "$(sed -n 's/.*Expanded base profiles: //p' <<< "$full_output")"
     assert_eq \
         "$(sed -n 's/.*Expanded base profiles: //p' <<< "$max_output")" \
         "$(sed -n 's/.*Expanded base profiles: //p' <<< "$ultra_output")"
@@ -2103,7 +2099,7 @@ test_no_rt_preserves_default_profile() {
     setup_test_env
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     mkdir -p "$XDG_CONFIG_HOME/ra"
-    printf 'RA_DEFAULT_PROFILES="full"\n' > "$XDG_CONFIG_HOME/ra/ra.conf"
+    printf 'RA_DEFAULT_PROFILES="ultra"\n' > "$XDG_CONFIG_HOME/ra/ra.conf"
     local output
     output=$("$RA_BIN" --no-rt --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "PROTON_ENABLE_NVAPI=1"

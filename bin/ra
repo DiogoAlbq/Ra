@@ -48,7 +48,6 @@ declare -A PROFILE_VARS=(
 )
 
 declare -A META_PROFILES=(
-    [full]="dlss,rt,perf,fsync"
     [competitive]="perf,latency"
     [performance]="perf,fsync"
     [balanced]="dlss,rt,perf,fsync"
@@ -746,12 +745,12 @@ expand_profile_token() {
     fi
 
     if is_meta_profile "$token"; then
-        if [[ "$gpu_tier" == "none" ]] && [[ "$token" == "full" || "$token" == "balanced" ]]; then
+        if [[ "$gpu_tier" == "none" ]] && [[ "$token" == "balanced" ]]; then
             echo ""
             return 0
         fi
         if [[ "$gpu_tier" == "amd" || "$gpu_tier" == "intel" ]] \
-            && [[ "$token" == "full" || "$token" == "balanced" ]]; then
+            && [[ "$token" == "balanced" ]]; then
             echo "rt fsync"
             return 0
         fi
@@ -1084,7 +1083,6 @@ parse_direct_flags() {
     for arg in "${WRAPPER_ARGS[@]}"; do
         case "$arg" in
             --auto) profiles_to_add+=("auto") ;;
-            --full) profiles_to_add+=("full") ;;
             --ultra) profiles_to_add+=("ultra") ;;
             --performance|--minpf) profiles_to_add+=("performance") ;;
             --balanced|--medpf) profiles_to_add+=("balanced") ;;
@@ -1421,7 +1419,6 @@ BASE PROFILES:
 META-PROFILES:
   auto               alias for performance; vendor-aware
   ultra              alias for vendor/tier-aware quality
-  full               NVIDIA: dlss,rt,perf,fsync; AMD/Intel: rt,fsync
   performance        perf,fsync (NVIDIA shader cache; fsync on all vendors)
   balanced           NVIDIA: dlss,rt,perf,fsync; AMD/Intel: rt,fsync
   quality            vendor/tier-aware feature set (same as ultra)
@@ -2030,9 +2027,8 @@ PROFILE FLAGS:
   --profile=<list>      Comma-separated list with + and - (e.g. auto,-rt,+vkd3d_cache)
   --auto                Alias for vendor-aware --performance
   --ultra               Alias for vendor/tier-aware --quality
-  --full                NVIDIA: dlss,rt,perf,fsync; AMD/Intel: rt,fsync
   --performance         Conservative tuning: NVIDIA shader cache + fsync
-  --balanced            Vendor-aware balanced profile (same as --full)
+  --balanced            Vendor-aware balanced profile
   --quality             Vendor/tier-aware feature set (same as --ultra)
   --competitive         NVIDIA performance and latency settings
   --ray-tracing          DLSS/RT and supporting cache, latency, and NGX settings

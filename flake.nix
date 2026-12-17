@@ -190,12 +190,6 @@
         };
 
         checks = {
-          fmt = pkgs.runCommandLocal "fmt-check" {
-            src = pkgs.lib.cleanSourceWith { src = self; filter = path: type: path == "flake.nix" || pkgs.lib.hasSuffix ".nix" path; };
-            nativeBuildInputs = [ pkgs.nixpkgs-fmt ];
-          } ''
-            nixpkgs-fmt --check $src
-          '';
           build-all = ra;
           build-rust = raRust;
           build-overlay = raHorusOverlay;

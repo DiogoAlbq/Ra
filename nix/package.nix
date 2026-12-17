@@ -52,13 +52,6 @@ rustPlatform.buildRustPackage rec {
 
   postInstall = ''
     install -Dm755 bin/ra $out/bin/ra
-    install -Dm755 bin/helios $out/bin/helios
-
-    for tool in thoth maat khepri horus ptah hathor wadjet khnum seshat sopdu shu; do
-      if [ -f "bin/$tool" ]; then
-        install -Dm755 "bin/$tool" "$out/bin/$tool"
-      fi
-    done
 
     wrapProgram $out/bin/ra \
       --prefix PATH : ${lib.makeBinPath [ bash coreutils gawk gnugrep gnused ]}

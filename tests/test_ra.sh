@@ -1923,7 +1923,6 @@ test_performance_profiles() {
     med_output=$("$RA_BIN" --balanced --verbose --dry-run -- echo test 2>&1) || return 1
     max_output=$("$RA_BIN" --quality --verbose --dry-run -- echo test 2>&1) || return 1
     ultra_output=$("$RA_BIN" --ultra --verbose --dry-run -- echo test 2>&1) || return 1
-    legacy_max_output=$("$RA_BIN" --maxpf --verbose --dry-run -- echo test 2>&1) || return 1
     engine_output=$("$RA_BIN" --ray-tracing --verbose --dry-run -- echo test 2>&1) || return 1
     legacy_engine_output=$("$RA_BIN" --profile=re_engine --verbose --dry-run -- echo test 2>&1) || return 1
 
@@ -1933,9 +1932,6 @@ test_performance_profiles() {
     assert_eq \
         "$(sed -n 's/.*Expanded base profiles: //p' <<< "$max_output")" \
         "$(sed -n 's/.*Expanded base profiles: //p' <<< "$ultra_output")"
-    assert_eq \
-        "$(sed -n 's/.*Expanded base profiles: //p' <<< "$max_output")" \
-        "$(sed -n 's/.*Expanded base profiles: //p' <<< "$legacy_max_output")"
     assert_eq \
         "$(sed -n 's/.*Expanded base profiles: //p' <<< "$engine_output")" \
         "$(sed -n 's/.*Expanded base profiles: //p' <<< "$legacy_engine_output")"

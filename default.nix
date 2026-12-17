@@ -64,26 +64,10 @@ let
       cp bin/ra $out/bin/ra
       chmod +x $out/bin/ra
 
-      # Install legacy helios binary for compatibility
-      cp bin/helios $out/bin/helios
-      chmod +x $out/bin/helios
-
-      # Install deity tools (bash versions from bin/)
-      for tool in thoth maat khepri horus ptah hathor wadjet khnum seshat sopdu shu; do
-        if [ -f "bin/$tool" ]; then
-          cp "bin/$tool" "$out/bin/$tool"
-          chmod +x "$out/bin/$tool"
-        fi
-      done
-
-      # Install Rust-built binaries if available
-      if [ -d "${raRust}/bin" ]; then
-        for tool in ra-rust thoth khepri seshat sopdu maat khnum ptah wadjet shu horus hathor; do
-          if [ -f "${raRust}/bin/$tool" ]; then
-            cp "${raRust}/bin/$tool" "$out/bin/$tool"
-            chmod +x "$out/bin/$tool"
-          fi
-        done
+      # Install Rust-built binary if available
+      if [ -f "${raRust}/bin/ra-rust" ]; then
+        cp "${raRust}/bin/ra-rust" "$out/bin/ra-rust"
+        chmod +x "$out/bin/ra-rust"
       fi
 
       # Install Vulkan HUD layer if enabled

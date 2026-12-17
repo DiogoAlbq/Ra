@@ -1084,9 +1084,9 @@ parse_direct_flags() {
         case "$arg" in
             --auto) profiles_to_add+=("auto") ;;
             --ultra) profiles_to_add+=("ultra") ;;
-            --performance|--minpf) profiles_to_add+=("performance") ;;
-            --balanced|--medpf) profiles_to_add+=("balanced") ;;
-            --quality|--maxpf) profiles_to_add+=("quality") ;;
+            --performance) profiles_to_add+=("performance") ;;
+            --balanced) profiles_to_add+=("balanced") ;;
+            --quality) profiles_to_add+=("quality") ;;
             --comp|--competitive) profiles_to_add+=("competitive") ;;
             --ray-tracing) profiles_to_add+=("ray-tracing") ;;
             --rt) profiles_to_add+=("+rt") ;;

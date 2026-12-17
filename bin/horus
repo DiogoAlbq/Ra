@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-printf 'horus: native OSD is unavailable in the Bash build.\n' >&2
-printf 'No MangoHud configuration is generated.\n'

@@ -18,11 +18,11 @@
 
 rustPlatform.buildRustPackage rec {
   pname = "ra";
-  version = "1.0.0";
+  version = "0.1.0";
 
   src = fetchFromGitHub {
     owner = "DiogoAlbq";
-    repo = "Helios";
+    repo = "Ra";
     rev = "v${version}";
     hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
   };
@@ -68,7 +68,12 @@ rustPlatform.buildRustPackage rec {
 
   meta = {
     description = "Steam launch wrapper and telemetry/tuning suite for NVIDIA GPUs on Linux";
-    homepage = "https://github.com/DiogoAlbq/Helios";
+    longDescription = ''
+      Ra is a Steam launch wrapper and GPU tuning/telemetry suite for Linux,
+      supporting NVIDIA, AMD, and Intel GPUs with profile composition,
+      Gamescope integration, and optional Vulkan HUD overlay.
+    '';
+    homepage = "https://github.com/DiogoAlbq/Ra";
     license = lib.licenses.gpl3Plus;
     platforms = lib.platforms.linux;
     mainProgram = "ra";

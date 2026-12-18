@@ -37,7 +37,7 @@ Right-click a game -> Properties -> General -> Launch Options:
 | Launch option | Behavior |
 |---|---|
 | `ra -- %command%` | Uses symlink alias, AppID override, config default, or `auto` |
-| `ra --performance --full -- %command%` | `performance` plus `full` |
+| `ra --performance --ultra -- %command%` | `performance` plus `ultra` |
 | `ra --auto --no-rt -- %command%` | GPU auto-detection without ray tracing |
 | `ra --profile=ultra,-latency,-rt -- %command%` | Explicit profile composition |
 | `ra --performance -- %command%` | Conservative performance tuning |
@@ -101,7 +101,7 @@ Unlike the wrapper, the direct command does not locate or link host NGX/DLSS DLL
 |---|---|
 | `auto` | Alias for `performance`; NVIDIA shader-cache controls are omitted on AMD/Intel |
 | `ultra` | Alias for vendor/tier-aware `quality`; NVIDIA gets NVAPI/NGX profiles, AMD/Intel get DXR request, fsync, GPL async and VKD3D cache/latency settings |
-| `full` | NVIDIA: `dlss,rt,perf,fsync`; AMD/Intel: `rt,fsync` |
+| `ultra-b` | Same as `ultra` (all optimizations), but explicitly keeps `--mouse-fix` disabled |
 | `performance` | `perf,fsync` — NVIDIA shader cache plus fsync; fsync on AMD/Intel |
 | `balanced` | NVIDIA: `dlss,rt,perf,fsync`; AMD/Intel: `rt,fsync` |
 | `quality` | Vendor/tier-aware feature set; same expansion as `ultra` |
@@ -121,7 +121,7 @@ Profiles are comma-separated. `+` adds (default) and `-` removes a base profile 
 ```bash
 ra --profile=auto,-rt -- %command%
 ra --auto --no-rt -- %command%
-ra --full --no-fsync -- %command%
+ra --ultra-b --no-fsync -- %command%
 ```
 
 ### Resolution priority

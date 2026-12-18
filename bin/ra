@@ -695,7 +695,7 @@ expand_profile_token() {
         case "$token" in
             minpf) token="performance" ;;
             medpf) token="balanced" ;;
-            maxpf|ultra) token="quality" ;;
+            maxpf|full) token="quality" ;;
             comp) token="competitive" ;;
             re_engine) token="ray-tracing" ;;
         esac
@@ -1083,9 +1083,9 @@ parse_direct_flags() {
     for arg in "${WRAPPER_ARGS[@]}"; do
         case "$arg" in
             --auto) profiles_to_add+=("auto") ;;
-            --ultra) profiles_to_add+=("ultra") ;;
-            --ultra-b)
-                profiles_to_add+=("ultra")
+            --full) profiles_to_add+=("full") ;;
+            --full-b)
+                profiles_to_add+=("full")
                 MOUSE_FIX=false
                 MOUSE_FIX_MODE_OVERRIDE=""
                 ;;
@@ -1423,18 +1423,18 @@ BASE PROFILES:
 
 META-PROFILES:
   auto               alias for performance; vendor-aware
-  ultra              alias for vendor/tier-aware quality
-  ultra-b            same as ultra, but keeps --mouse-fix disabled
+  full              alias for vendor/tier-aware quality
+  full-b            same as full, but keeps --mouse-fix disabled
   performance        perf,fsync (NVIDIA shader cache; fsync on all vendors)
   balanced           NVIDIA: dlss,rt,perf,fsync; AMD/Intel: rt,fsync
-  quality            vendor/tier-aware feature set (same as ultra)
+  quality            vendor/tier-aware feature set (same as full)
   competitive        perf,latency
   ray-tracing        DLSS/RT and supporting cache, latency, and NGX settings
 
 PROFILE COMPOSITION:
   Comma-separated list: dlss,rt,perf
   + adds (default):     +rt,+dlss
-  - removes base:       auto,-rt  |  ultra,-latency,-rt
+  - removes base:       auto,-rt  |  full,-latency,-rt
 
 ANTICHEAT FILTER:
   For known competitive Steam AppIDs (or RA_COMPETITIVE_<appid>="1"),
@@ -2032,11 +2032,11 @@ USAGE:
 PROFILE FLAGS:
   --profile=<list>      Comma-separated list with + and - (e.g. auto,-rt,+vkd3d_cache)
   --auto                Alias for vendor-aware --performance
-  --ultra               Alias for vendor/tier-aware --quality
-  --ultra-b             Same as --ultra, but keeps --mouse-fix disabled
+  --full               Alias for vendor/tier-aware --quality
+  --full-b             Same as --full, but keeps --mouse-fix disabled
   --performance         Conservative tuning: NVIDIA shader cache + fsync
   --balanced            Vendor-aware balanced profile
-  --quality             Vendor/tier-aware feature set (same as --ultra)
+  --quality             Vendor/tier-aware feature set (same as --full)
   --competitive         NVIDIA performance and latency settings
   --ray-tracing          DLSS/RT and supporting cache, latency, and NGX settings
   --<name> / --no-<name>  Add or remove one base profile:
@@ -2110,7 +2110,7 @@ COMMON USE CASES:
   3. AMD/Intel: use cross-vendor VKD3D options; NVIDIA-only cache/NVAPI settings are skipped:
      ra --balanced -- %command%
   4. Start from the aggressive preset, then remove RT and DLSS:
-     ra --profile=ultra,-rt,-dlss -- %command%
+     ra --profile=full,-rt,-dlss -- %command%
   5. Save a profile for one Steam AppID, then use the normal launch command:
      ra set 1091500 "auto,-rt"
      ra -- %command%

@@ -268,7 +268,7 @@ test_help() {
     assert_contains "$output" "10 GiB"
     assert_contains "$output" "VKD3D_SHADER_CACHE_PATH"
     assert_contains "$output" "AMD/Intel"
-    assert_contains "$output" "ra --profile=ultra,-rt,-dlss"
+    assert_contains "$output" "ra --profile=full,-rt,-dlss"
     teardown_test_env
 }
 
@@ -288,7 +288,7 @@ test_wrapper_basic() {
     setup_test_env
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local output
-    output=$("$RA_BIN" --auto --ultra --dry-run -- echo "test game" 2>&1) || return 1
+    output=$("$RA_BIN" --auto --full --dry-run -- echo "test game" 2>&1) || return 1
     assert_contains "$output" "DRY-RUN"
     assert_contains "$output" "VKD3D_CONFIG=dxr"
     assert_contains "$output" "PROTON_ENABLE_NVAPI=1"
@@ -355,7 +355,7 @@ test_wrapper_repeated_profile_flags_combine() {
     setup_test_env
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local output
-    output=$("$RA_BIN" --profile=ultra --profile=-rt --dry-run -- echo test 2>&1) || return 1
+    output=$("$RA_BIN" --profile=full --profile=-rt --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "PROTON_ENABLE_NVAPI=1"
     assert_not_contains "$output" "VKD3D_CONFIG=dxr"
     teardown_test_env
@@ -652,7 +652,7 @@ test_profile_composition_ultra_minus_latency_rt() {
     setup_test_env
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local output
-    output=$("$RA_BIN" --profile=ultra,-latency,-rt --verbose --dry-run -- echo test 2>&1) || return 1
+    output=$("$RA_BIN" --profile=full,-latency,-rt --verbose --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "PROTON_ENABLE_NVAPI=1"
     assert_not_contains "$output" "VKD3D_CONFIG=dxr"
     assert_not_contains "$output" "__GL_MaxFramesAllowed=1"
@@ -674,7 +674,7 @@ test_anticheat_filters_meta_profiles() {
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     export SteamAppId=730
     local output
-    output=$("$RA_BIN" --ultra --verbose --dry-run -- echo test 2>&1) || return 1
+    output=$("$RA_BIN" --full --verbose --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "Competitive game detected"
     assert_not_contains "$output" "VKD3D_CONFIG=dxr"
     assert_not_contains "$output" "PROTON_ENABLE_NVAPI"
@@ -689,7 +689,7 @@ test_unsafe_flag_bypasses_anticheat() {
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     export SteamAppId=730
     local output
-    output=$("$RA_BIN" --unsafe --ultra --dry-run -- echo test 2>&1) || return 1
+    output=$("$RA_BIN" --unsafe --full --dry-run -- echo test 2>&1) || return 1
     assert_not_contains "$output" "Competitive game detected"
     assert_contains "$output" "VKD3D_CONFIG=dxr"
     assert_contains "$output" "PROTON_ENABLE_NVAPI=1"
@@ -925,13 +925,13 @@ test_set_unset_games() {
     local config_file="$XDG_CONFIG_HOME/ra/ra.conf"
     mkdir -p "$(dirname "$config_file")"
 
-    "$RA_BIN" set 12345 "ultra" 2>&1 || return 1
-    grep -q 'RA_APP_12345="ultra"' "$config_file" || return 1
+    "$RA_BIN" set 12345 "full" 2>&1 || return 1
+    grep -q 'RA_APP_12345="full"' "$config_file" || return 1
 
     local output
     output=$("$RA_BIN" games 2>&1) || return 1
     assert_contains "$output" "12345"
-    assert_contains "$output" "ultra"
+    assert_contains "$output" "full"
 
     "$RA_BIN" unset 12345 2>&1 || return 1
     ! grep -q 'RA_APP_12345' "$config_file" || return 1
@@ -1018,7 +1018,7 @@ test_diff_shows_differences() {
     setup_test_env
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local output
-    output=$("$RA_BIN" diff auto ultra 2>&1) || return 1
+    output=$("$RA_BIN" diff auto full 2>&1) || return 1
     assert_contains "$output" "Diff:"
     assert_contains "$output" "VKD3D_CONFIG"
     teardown_test_env
@@ -1223,7 +1223,7 @@ main() {
     run_test "Installer: --force required to replace existing binary" test_installer_requires_force_to_replace_binary
     run_test "Installer: reads aliases from current Ra config" test_installer_reads_current_ra_aliases
     run_test "Migrate: reports old Steam launch options" test_migrate_reports_steam_helios_options
-    run_test "Profile composition: ultra,-latency,-rt" test_profile_composition_ultra_minus_latency_rt
+    run_test "Profile composition: full,-latency,-rt" test_profile_composition_ultra_minus_latency_rt
     run_test "Profile composition: unknown token warns" test_profile_composition_unknown_token_warns
     run_test "Anticheat: filters expanded meta-profiles" test_anticheat_filters_meta_profiles
     run_test "Anticheat: --unsafe bypasses filter" test_unsafe_flag_bypasses_anticheat
@@ -1313,11 +1313,11 @@ test_set_preserves_comments_and_unknown_lines() {
     local cfg="$XDG_CONFIG_HOME/ra/ra.conf"
     mkdir -p "$(dirname "$cfg")"
     printf '%s\n' '# my notes, keep this' 'RA_DEFAULT_PROFILES="auto"' 'MY_NOTE="unknown"' 'RA_APP_730="competitive"' > "$cfg"
-    "$RA_BIN" set 1091500 ultra >/dev/null 2>&1 || return 1
+    "$RA_BIN" set 1091500 full >/dev/null 2>&1 || return 1
     grep -qxF '# my notes, keep this' "$cfg" || return 1
     grep -qxF 'MY_NOTE="unknown"' "$cfg" || return 1
     grep -qxF 'RA_APP_730="competitive"' "$cfg" || return 1
-    grep -qxF 'RA_APP_1091500="ultra"' "$cfg" || return 1
+    grep -qxF 'RA_APP_1091500="full"' "$cfg" || return 1
     teardown_test_env
 }
 
@@ -1325,11 +1325,11 @@ test_unset_removes_only_target_key() {
     setup_test_env
     local cfg="$XDG_CONFIG_HOME/ra/ra.conf"
     mkdir -p "$(dirname "$cfg")"
-    printf '%s\n' '# keep' 'RA_APP_730="competitive"' 'RA_APP_1091500="ultra"' 'NOTE="x"' > "$cfg"
+    printf '%s\n' '# keep' 'RA_APP_730="competitive"' 'RA_APP_1091500="full"' 'NOTE="x"' > "$cfg"
     "$RA_BIN" unset 730 >/dev/null 2>&1 || return 1
     if grep -q 'RA_APP_730' "$cfg"; then return 1; fi
     grep -qxF '# keep' "$cfg" || return 1
-    grep -qxF 'RA_APP_1091500="ultra"' "$cfg" || return 1
+    grep -qxF 'RA_APP_1091500="full"' "$cfg" || return 1
     grep -qxF 'NOTE="x"' "$cfg" || return 1
     teardown_test_env
 }
@@ -1374,7 +1374,7 @@ test_set_rejects_invalid_profile_and_keeps_file() {
 test_legacy_config_is_read_when_ra_conf_missing() {
     setup_test_env
     mkdir -p "$XDG_CONFIG_HOME/helios"
-    printf '%s\n' 'HELIOS_APP_730="ultra"' > "$XDG_CONFIG_HOME/helios/helios.conf"
+    printf '%s\n' 'HELIOS_APP_730="full"' > "$XDG_CONFIG_HOME/helios/helios.conf"
     local out
     out=$("$RA_BIN" games 2>&1) || return 1
     [[ "$out" == *$'730\tultra'* ]] || return 1
@@ -1395,7 +1395,7 @@ test_ra_config_takes_precedence_over_helios() {
 test_set_refuses_while_only_legacy_config_exists() {
     setup_test_env
     mkdir -p "$XDG_CONFIG_HOME/helios"
-    printf '%s\n' 'HELIOS_APP_730="ultra"' > "$XDG_CONFIG_HOME/helios/helios.conf"
+    printf '%s\n' 'HELIOS_APP_730="full"' > "$XDG_CONFIG_HOME/helios/helios.conf"
     if "$RA_BIN" set 999 perf >/dev/null 2>&1; then return 1; fi
     [[ ! -f "$XDG_CONFIG_HOME/ra/ra.conf" ]] || return 1
     teardown_test_env
@@ -1423,12 +1423,12 @@ test_import_merge_keeps_unrelated_lines() {
     mkdir -p "$(dirname "$cfg")"
     printf '%s\n' '# keep' 'RA_APP_730="competitive"' 'NOTE="x"' > "$cfg"
     local src="$TEST_ROOT/import.conf"
-    printf '%s\n' 'RA_APP_1091500="ultra"' > "$src"
+    printf '%s\n' 'RA_APP_1091500="full"' > "$src"
     "$RA_BIN" import "$src" --merge >/dev/null 2>&1 || return 1
     grep -qxF '# keep' "$cfg" || return 1
     grep -qxF 'NOTE="x"' "$cfg" || return 1
     grep -qxF 'RA_APP_730="competitive"' "$cfg" || return 1
-    grep -qxF 'RA_APP_1091500="ultra"' "$cfg" || return 1
+    grep -qxF 'RA_APP_1091500="full"' "$cfg" || return 1
     teardown_test_env
 }
 
@@ -1438,7 +1438,7 @@ test_import_replace_creates_backup() {
     mkdir -p "$(dirname "$cfg")"
     printf '%s\n' 'RA_APP_730="competitive"' > "$cfg"
     local src="$TEST_ROOT/import.conf"
-    printf '%s\n' 'RA_APP_1091500="ultra"' > "$src"
+    printf '%s\n' 'RA_APP_1091500="full"' > "$src"
     "$RA_BIN" import "$src" --replace >/dev/null 2>&1 || return 1
     local backups
     backups=$(ls "$cfg".bak.* 2>/dev/null | wc -l)
@@ -1849,7 +1849,7 @@ test_re9_launch_options_enable_dxr() {
     export SteamAppId=3764200
 
     local output
-    output=$("$RA_BIN" --ultra --ultra --overlay=native --dry-run -- %command% /WineDetectionEnabled:False 2>&1) || return 1
+    output=$("$RA_BIN" --full --full --overlay=native --dry-run -- %command% /WineDetectionEnabled:False 2>&1) || return 1
     assert_contains "$output" "VKD3D_CONFIG=dxr"
     assert_contains "$output" "VKD3D_FEATURE_LEVEL=12_2"
     assert_contains "$output" "PROTON_HIDE_NVIDIA_GPU=0"
@@ -1922,7 +1922,7 @@ test_performance_profiles() {
     auto_output=$("$RA_BIN" --auto --verbose --dry-run -- echo test 2>&1) || return 1
     med_output=$("$RA_BIN" --balanced --verbose --dry-run -- echo test 2>&1) || return 1
     max_output=$("$RA_BIN" --quality --verbose --dry-run -- echo test 2>&1) || return 1
-    ultra_output=$("$RA_BIN" --ultra --verbose --dry-run -- echo test 2>&1) || return 1
+    ultra_output=$("$RA_BIN" --full --verbose --dry-run -- echo test 2>&1) || return 1
     engine_output=$("$RA_BIN" --ray-tracing --verbose --dry-run -- echo test 2>&1) || return 1
     legacy_engine_output=$("$RA_BIN" --profile=re_engine --verbose --dry-run -- echo test 2>&1) || return 1
 
@@ -2095,7 +2095,7 @@ test_no_rt_preserves_default_profile() {
     setup_test_env
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     mkdir -p "$XDG_CONFIG_HOME/ra"
-    printf 'RA_DEFAULT_PROFILES="ultra"\n' > "$XDG_CONFIG_HOME/ra/ra.conf"
+    printf 'RA_DEFAULT_PROFILES="full"\n' > "$XDG_CONFIG_HOME/ra/ra.conf"
     local output
     output=$("$RA_BIN" --no-rt --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "PROTON_ENABLE_NVAPI=1"

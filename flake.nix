@@ -26,7 +26,7 @@
         # Build the Rust workspace with buildRustPackage
         raRust = pkgs.rustPlatform.buildRustPackage rec {
           pname = "ra";
-          version = "1.0.0";
+          version = "0.1.0";
           src = self;
           cargoLock = {
             lockFile = ./Cargo.lock;
@@ -46,7 +46,7 @@
         # Build the Vulkan overlay separately (optional) using workspace Cargo.lock
         raHorusOverlay = pkgs.rustPlatform.buildRustPackage rec {
           pname = "ra-horus-overlay";
-          version = "1.0.0";
+          version = "0.1.0";
           src = self;
           cargoLock = {
             lockFile = ./Cargo.lock;
@@ -73,7 +73,7 @@
         # Main package: bash wrapper + optional rust binaries
         ra = pkgs.stdenv.mkDerivation rec {
           pname = "ra";
-          version = "1.0.0";
+          version = "0.1.0";
           src = self;
           nativeBuildInputs = with pkgs; [ bash coreutils gawk gnugrep gnused ];
           # nvidia-smi is part of NVIDIA driver, not a standalone package

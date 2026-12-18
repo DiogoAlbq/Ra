@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "ra-bench"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-cli"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "ra-bench",
  "ra-core",
@@ -21,19 +21,19 @@ dependencies = [
 
 [[package]]
 name = "ra-control"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-core"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-diag"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-dll"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-horus"
@@ -41,16 +41,16 @@ version = "1.0.0"
 
 [[package]]
 name = "ra-osd"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-proton"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-session"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-telemetry"
-version = "1.0.0"
+version = "0.1.0"

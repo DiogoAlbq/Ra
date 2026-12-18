@@ -24,7 +24,7 @@ rustPlatform.buildRustPackage rec {
     owner = "DiogoAlbq";
     repo = "Ra";
     rev = "v${version}";
-    hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    hash = "sha256-BxCJnraxotrg00FRp9t3OvBzTLahHnxfwJrJyT1qaek=";
   };
 
   cargoLock = {

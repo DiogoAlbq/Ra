@@ -1,9 +1,9 @@
 [package]
 name = "ra-horus"
-version = "1.0.0"
+version.workspace = true
 edition = "2021"
 license = "GPL-3.0"
-description = "Lightweight Vulkan overlay layer for Helios"
+description = "Lightweight Vulkan overlay layer for Ra"
 
 [lib]
 name = "ra_horus"

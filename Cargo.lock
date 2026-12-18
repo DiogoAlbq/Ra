@@ -13,8 +13,6 @@ dependencies = [
  "ra-bench",
  "ra-core",
  "ra-diag",
- "ra-dll",
- "ra-proton",
  "ra-session",
  "ra-telemetry",
 ]
@@ -37,7 +35,7 @@ version = "0.1.0"
 
 [[package]]
 name = "ra-horus"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ra-osd"

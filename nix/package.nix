@@ -54,7 +54,15 @@ rustPlatform.buildRustPackage rec {
     install -Dm755 bin/ra $out/bin/ra
 
     wrapProgram $out/bin/ra \
-      --prefix PATH : ${lib.makeBinPath [ bash coreutils gawk gnugrep gnused ]}
+      --prefix PATH : ${
+        lib.makeBinPath [
+          bash
+          coreutils
+          gawk
+          gnugrep
+          gnused
+        ]
+      }
 
     install -Dm644 ra.conf.example $out/share/ra/ra.conf.example
   '';

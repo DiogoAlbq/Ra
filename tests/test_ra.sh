@@ -1377,7 +1377,7 @@ test_legacy_config_is_read_when_ra_conf_missing() {
     printf '%s\n' 'HELIOS_APP_730="full"' > "$XDG_CONFIG_HOME/helios/helios.conf"
     local out
     out=$("$RA_BIN" games 2>&1) || return 1
-    [[ "$out" == *$'730\tultra'* ]] || return 1
+    [[ "$out" == *$'730\tfull'* ]] || return 1
     teardown_test_env
 }
 

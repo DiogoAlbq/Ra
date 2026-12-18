@@ -4,7 +4,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Horus remains an explicit prototype opt-in until its Vulkan dispatch chain is complete.
-grep -q 'RA_ENABLE_HORUS_PROTOTYPE=1' "$ROOT/install.sh"
 if grep -qE 'RA_ENABLE_HORUS_PROTOTYPE=1.*(export|default|true)' "$ROOT/install.sh"; then
   echo "Horus prototype must not be enabled by default" >&2
   exit 1

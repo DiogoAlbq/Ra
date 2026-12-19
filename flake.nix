@@ -70,12 +70,22 @@
           paths = [ raRust raHorusOverlay ];
         };
 
+        # Runtime tools required by bin/ra (ensures functionality inside Steam runtime)
+        runtimeDeps = with pkgs; [
+          coreutils
+          gawk
+          gnugrep
+          gnused
+          findutils
+          pciutils
+        ];
+
         # Main package: bash wrapper + optional rust binaries
         ra = pkgs.stdenv.mkDerivation rec {
           pname = "ra";
           version = "0.1.0";
           src = self;
-          nativeBuildInputs = with pkgs; [ bash coreutils gawk gnugrep gnused ];
+          nativeBuildInputs = with pkgs; [ makeWrapper bash coreutils gawk gnugrep gnused ];
           # nvidia-smi is part of NVIDIA driver, not a standalone package
           installPhase = ''
             mkdir -p $out/bin
@@ -84,6 +94,9 @@
             # Install main bash launcher
             cp bin/ra $out/bin/ra
             chmod +x $out/bin/ra
+
+            wrapProgram $out/bin/ra \
+              --prefix PATH : ${pkgs.lib.makeBinPath runtimeDeps}
 
             # Install Rust-built binary if available
             if [ -f "${raRust}/bin/ra-rust" ]; then
@@ -103,27 +116,8 @@
           '';
         };
 
-        # NixOS module (per-system helper, re-exported at top-level)
-        nixosModule = { config, pkgs, lib, ... }: {
-          options = {
-            programs.ra = {
-              enable = lib.mkOption {
-                type = lib.types.bool;
-                default = false;
-                description = "Enable Ra Steam launch wrapper for NVIDIA GPUs";
-              };
-              enableHorusOverlay = lib.mkOption {
-                type = lib.types.bool;
-                default = false;
-                description = "Enable experimental Horus Vulkan HUD overlay (requires RA_ENABLE_HORUS_PROTOTYPE=1 at runtime)";
-              };
-            };
-          };
-
-          config = lib.mkIf config.programs.ra.enable {
-            environment.systemPackages = [ ra ];
-          };
-        };
+        # NixOS module (shared with non-flake nix/module.nix)
+        nixosModule = import ./nix/module.nix;
 
         # Home Manager module
         homeManagerModule = { config, pkgs, lib, ... }: {

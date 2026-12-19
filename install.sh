@@ -137,8 +137,9 @@ log_info "Installing Ra v$VERSION to $PREFIX"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RA_BIN="$SRC_DIR/bin/ra"
 CONFIG_EXAMPLE="$SRC_DIR/ra.conf.example"
-OVERLAY_CRATE="$SRC_DIR/ra-overlay-rs"
-OVERLAY_LIBRARY="$OVERLAY_CRATE/target/release/libra_overlay.so"
+OVERLAY_CRATE="$SRC_DIR/overlay"
+OVERLAY_LIBRARY="$SRC_DIR/target/release/libra_horus.so"
+OVERLAY_MANIFEST="$OVERLAY_CRATE/VK_LAYER_RA_horus.json"
 if [[ "$PREFIX" == "/usr/local/bin" ]]; then
     OVERLAY_DATA_DIR="/usr/local/share/vulkan/explicit_layer.d"
 elif [[ "$PREFIX" == "/usr/bin" ]]; then
@@ -162,8 +163,8 @@ elif [[ -d "$OVERLAY_CRATE" ]]; then
         CARGO_BIN="$HOME/.cargo/bin/cargo"
     fi
     if [[ -n "$CARGO_BIN" ]]; then
-        assert_overwrite_allowed "$OVERLAY_DATA_DIR/libra_overlay.so"
-        assert_overwrite_allowed "$OVERLAY_DATA_DIR/VkLayer_ra_overlay.json"
+        assert_overwrite_allowed "$OVERLAY_DATA_DIR/libra_horus.so"
+        assert_overwrite_allowed "$OVERLAY_DATA_DIR/VK_LAYER_RA_horus.json"
         if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
             build_home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
             user_cargo="$CARGO_BIN"
@@ -172,34 +173,22 @@ elif [[ -d "$OVERLAY_CRATE" ]]; then
             fi
             if command -v runuser >/dev/null 2>&1; then
                 runuser -u "$SUDO_USER" -- env HOME="$build_home" "$user_cargo" build --release \
-                    --manifest-path "$OVERLAY_CRATE/Cargo.toml" || die "Failed to build Ra's native Vulkan overlay as $SUDO_USER"
+                    --package ra-horus --manifest-path "$SRC_DIR/Cargo.toml" || die "Failed to build Ra's native Vulkan overlay as $SUDO_USER"
             elif command -v sudo >/dev/null 2>&1; then
                 sudo -u "$SUDO_USER" env HOME="$build_home" "$user_cargo" build --release \
-                    --manifest-path "$OVERLAY_CRATE/Cargo.toml" || die "Failed to build Ra's native Vulkan overlay as $SUDO_USER"
+                    --package ra-horus --manifest-path "$SRC_DIR/Cargo.toml" || die "Failed to build Ra's native Vulkan overlay as $SUDO_USER"
             else
                 die "Cannot build overlay as $SUDO_USER: neither runuser nor sudo is available"
             fi
         else
-            "$CARGO_BIN" build --release --manifest-path "$OVERLAY_CRATE/Cargo.toml" \
+            "$CARGO_BIN" build --release --package ra-horus --manifest-path "$SRC_DIR/Cargo.toml" \
                 || die "Failed to build Ra's native Vulkan overlay"
         fi
         [[ -f "$OVERLAY_LIBRARY" ]] || die "Rust build did not produce $OVERLAY_LIBRARY"
         mkdir -p "$OVERLAY_DATA_DIR" || die "Failed to create $OVERLAY_DATA_DIR"
-        install_file "$OVERLAY_LIBRARY" "$OVERLAY_DATA_DIR/libra_overlay.so" 755
-        local_manifest_tmp=$(mktemp "$OVERLAY_DATA_DIR/VkLayer_ra_overlay.json.XXXXXX") \
-            || die "Failed to create temporary Vulkan layer manifest"
-        if ! sed 's|"library_path": "./target/release/libra_overlay.so"|"library_path": "./libra_overlay.so"|' \
-            "$OVERLAY_CRATE/VkLayer_ra_overlay.json" > "$local_manifest_tmp"; then
-            rm -f "$local_manifest_tmp"
-            die "Failed to generate Ra's Vulkan layer manifest"
-        fi
-        grep -q '"./libra_overlay.so"' "$local_manifest_tmp" \
-            || { rm -f "$local_manifest_tmp"; die "Installed Vulkan layer manifest has unexpected library_path"; }
-        chmod 644 "$local_manifest_tmp" \
-            || { rm -f "$local_manifest_tmp"; die "Failed to chmod Vulkan layer manifest"; }
-        mv -f "$local_manifest_tmp" "$OVERLAY_DATA_DIR/VkLayer_ra_overlay.json" \
-            || { rm -f "$local_manifest_tmp"; die "Failed to install Ra's Vulkan layer manifest"; }
-        log_info "Installed Ra's native Vulkan HUD to $OVERLAY_DATA_DIR"
+        install_file "$OVERLAY_LIBRARY" "$OVERLAY_DATA_DIR/libra_horus.so" 755
+        install_file "$OVERLAY_MANIFEST" "$OVERLAY_DATA_DIR/VK_LAYER_RA_horus.json" 644
+        log_info "Installed Ra's native Vulkan HUD (ra-horus) to $OVERLAY_DATA_DIR"
     else
         log_warn "Rust Cargo was not found; native overlay will use the DXVK-only fallback"
     fi

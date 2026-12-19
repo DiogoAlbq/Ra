@@ -13,6 +13,8 @@
   gawk,
   gnugrep,
   gnused,
+  findutils,
+  pciutils,
   makeWrapper,
 }:
 
@@ -57,11 +59,12 @@ rustPlatform.buildRustPackage rec {
     wrapProgram $out/bin/ra \
       --prefix PATH : ${
         lib.makeBinPath [
-          bash
           coreutils
           gawk
           gnugrep
           gnused
+          findutils
+          pciutils
         ]
       }
 

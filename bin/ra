@@ -2538,8 +2538,8 @@ apply_overlay() {
                 "$HOME/.local/share/vulkan/explicit_layer.d" \
                 "${system_layer_dirs[@]}"; do
                 if [[ -n "$candidate" \
-                    && -f "$candidate/libra_overlay.so" \
-                    && -f "$candidate/VkLayer_ra_overlay.json" ]]; then
+                    && -f "$candidate/libra_horus.so" \
+                    && -f "$candidate/VK_LAYER_RA_horus.json" ]]; then
                     overlay_layer_dir="$candidate"
                     break
                 fi
@@ -2566,10 +2566,10 @@ apply_overlay() {
                     PROFILE_VARS_RESULT+=("VK_LAYER_PATH=$layer_path")
                 fi
                 case ":$instance_layers:" in
-                    *:VK_LAYER_RA_overlay:*) ;;
+                    *:VK_LAYER_RA_horus:*) ;;
                     *)
                         [[ -n "$instance_layers" ]] && instance_layers+=":"
-                        instance_layers+="VK_LAYER_RA_overlay"
+                        instance_layers+="VK_LAYER_RA_horus"
                         ;;
                 esac
                 PROFILE_VARS_RESULT+=("VK_INSTANCE_LAYERS=$instance_layers")

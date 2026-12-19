@@ -24,9 +24,21 @@ jobs:
       - run: bash tests/test_ra.sh
 
   nix:
-    name: Nix Flake Check
+    name: Nix Validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
-      - run: nix flake check
+      - name: Parse Nix files
+        run: |
+          nix-instantiate --parse default.nix > /dev/null
+          nix-instantiate --parse flake.nix > /dev/null
+          nix-instantiate --parse nix/module.nix > /dev/null
+      - name: Build non-flake package
+        run: nix-build default.nix -A packages.ra --no-out-link
+      - name: Build flake package and overlay
+        run: |
+          nix build .#ra --no-link
+          nix build .#ra-horus-overlay --no-link
+      - name: Flake check
+        run: nix flake check

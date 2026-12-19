@@ -69,7 +69,7 @@ The RE Engine may hide graphics options when it detects Wine/Proton. The game ar
 Equivalent Steam launch option without the wrapper (assumes the native Vulkan layer is installed in the standard layer directory):
 
 ```bash
-env __GL_SHADER_DISK_CACHE_SIZE=10737418240 __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 PROTON_FORCE_NVAPI=1 PROTON_ENABLE_NVAPI=1 DXVK_ENABLE_NVAPI=1 PROTON_HIDE_NVIDIA_GPU=0 PROTON_DLSS_UPGRADE=1 PROTON_NO_ESYNC=0 PROTON_NO_FSYNC=0 DXVK_GPLASYNC=1 __GL_MaxFramesAllowed=1 __GL_SYNC_TO_VBLANK=0 PROTON_ENABLE_NGX_UPDATER=1 __GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_PATH="$HOME/.cache/ra/gl-shader-cache" VKD3D_CONFIG=dxr VKD3D_FEATURE_LEVEL=12_2 VKD3D_SHADER_CACHE_PATH="$HOME/.cache/ra/vkd3d-shader-cache" VKD3D_SWAPCHAIN_LATENCY_FRAMES=1 VK_INSTANCE_LAYERS=VK_LAYER_RA_overlay DXVK_HUD= VKD3D_HUD= PROTON_DLSS_INDICATOR=1 %command% /WineDetectionEnabled:False
+env __GL_SHADER_DISK_CACHE_SIZE=10737418240 __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1 PROTON_FORCE_NVAPI=1 PROTON_ENABLE_NVAPI=1 DXVK_ENABLE_NVAPI=1 PROTON_HIDE_NVIDIA_GPU=0 PROTON_DLSS_UPGRADE=1 PROTON_NO_ESYNC=0 PROTON_NO_FSYNC=0 DXVK_GPLASYNC=1 __GL_MaxFramesAllowed=1 __GL_SYNC_TO_VBLANK=0 PROTON_ENABLE_NGX_UPDATER=1 __GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_PATH="$HOME/.cache/ra/gl-shader-cache" VKD3D_CONFIG=dxr VKD3D_FEATURE_LEVEL=12_2 VKD3D_SHADER_CACHE_PATH="$HOME/.cache/ra/vkd3d-shader-cache" VKD3D_SWAPCHAIN_LATENCY_FRAMES=1 VK_INSTANCE_LAYERS=VK_LAYER_RA_horus DXVK_HUD= VKD3D_HUD= PROTON_DLSS_INDICATOR=1 %command% /WineDetectionEnabled:False
 ```
 
 The direct form sets the same environment variables explicitly. If the Vulkan layer is installed outside the default search directories, add its directory to `VK_LAYER_PATH`; without the layer, omit `VK_INSTANCE_LAYERS` and use `DXVK_HUD`/`VKD3D_HUD` instead.
@@ -204,20 +204,20 @@ The preset is used only when `MANGOHUD_CONFIG` is unset, so an existing MangoHud
 
 ### Ra's native Vulkan HUD
 
-`ra-overlay-rs/` implements Ra's own explicit Vulkan layer. Its compact, two-column HUD has no panel backdrop and renders its elements at 50% opacity. It follows the supplied reference's spacing and hierarchy: process/API/Proton pills, a large FPS readout and rolling average/minimum/maximum, frametime graph, GPU/CPU cards and paired VRAM/RAM bars. Process, API, Proton and GPU names are detected where available; unknown values are shown as placeholders. FPS summaries and the graph use the most recent intervals between intercepted presentations; the headline FPS is the present-rate estimate. The HUD uses DejaVu Sans. Green, blue and amber distinguish frametime/GPU, CPU and memory; amber/red indicate warning and critical readings. CPU load/RAM are sampled from `/proc`, and CPU clock is read from cpufreq when exposed. The selected Vulkan GPU name comes from Vulkan device properties. NVIDIA telemetry uses `nvidia-smi`; AMD/Intel telemetry uses matching DRM sysfs sensor files. GPU utilization, clock, temperature, power, fan, and VRAM are shown when exposed by the driver; hotspot and fan RPM in particular are not available on every GPU. `Game --` remains a placeholder: per-process GPU memory is not collected. Missing readings stay `--` rather than being fabricated. Set `RA_OVERLAY_TRACE=1` to log the detected GPU name and sampled utilization/clock to stderr. The bundled font and its terms are in [ra-overlay-rs/assets/DejaVuSans.ttf](ra-overlay-rs/assets/DejaVuSans.ttf) and [ra-overlay-rs/assets/LICENSE-DejaVu.txt](ra-overlay-rs/assets/LICENSE-DejaVu.txt). The installer builds the Rust `cdylib` and installs the library plus layer manifest; `--overlay=native` enables it and suppresses DXVK/VKD3D HUDs to avoid duplicates. If the library is not installed, Ra warns and falls back to DXVK's HUD, which does not cover VKD3D-Proton/DX12 games.
+`overlay/` (`ra-horus`) implements Ra's own explicit Vulkan layer. Its compact, two-column HUD has no panel backdrop and renders its elements at 50% opacity. It follows the supplied reference's spacing and hierarchy: process/API/Proton pills, a large FPS readout and rolling average/minimum/maximum, frametime graph, GPU/CPU cards and paired VRAM/RAM bars. Process, API, Proton and GPU names are detected where available; unknown values are shown as placeholders. FPS summaries and the graph use the most recent intervals between intercepted presentations; the headline FPS is the present-rate estimate. The HUD uses DejaVu Sans. Green, blue and amber distinguish frametime/GPU, CPU and memory; amber/red indicate warning and critical readings. CPU load/RAM are sampled from `/proc`, and CPU clock is read from cpufreq when exposed. The selected Vulkan GPU name comes from Vulkan device properties. NVIDIA telemetry uses `nvidia-smi`; AMD/Intel telemetry uses matching DRM sysfs sensor files. GPU utilization, clock, temperature, power, fan, and VRAM are shown when exposed by the driver; hotspot and fan RPM in particular are not available on every GPU. `Game --` remains a placeholder: per-process GPU memory is not collected. Missing readings stay `--` rather than being fabricated. Set `RA_OVERLAY_TRACE=1` to log the detected GPU name and sampled utilization/clock to stderr. The installer builds the Rust `cdylib` (`libra_horus.so`) and installs the library plus layer manifest (`VK_LAYER_RA_horus.json`); `--overlay=native` enables it and suppresses DXVK/VKD3D HUDs to avoid duplicates. If the library is not installed, Ra warns and falls back to DXVK's HUD, which does not cover VKD3D-Proton/DX12 games.
 
 The renderer currently supports a single present swapchain with a graphics-capable present queue and color-attachment swapchain images. It is built for the host architecture; 32-bit Proton games require a matching 32-bit build, which the installer does not produce. The layer falls back to the game's normal presentation if it cannot initialize its HUD. Rust tests, compilation, and Vulkan loader/instance/device smoke tests pass, but no visual validation with RE9 or another Proton/DX12 game has been performed yet; do not assume the HUD is confirmed working in every game.
 
-To build and test manually, run `cargo build --release` and `cargo test` from `ra-overlay-rs/`. To manually load the layer, put the crate directory in the Vulkan layer search path and launch a Vulkan app with:
+To build and test manually, run `cargo build --release --package ra-horus` and `cargo test --package ra-horus` from the repository root. To manually load the layer, put the built layer directory in the Vulkan layer search path and launch a Vulkan app with:
 
 ```bash
-VK_LAYER_PATH="/absolute/path/to/ra/ra-overlay-rs" \
-VK_INSTANCE_LAYERS=VK_LAYER_RA_overlay \
-RA_OVERLAY_TRACE=1 \
+VK_LAYER_PATH="/absolute/path/to/ra/overlay" \
+VK_INSTANCE_LAYERS=VK_LAYER_RA_horus \
+RA_HORUS=1 \
 %command%
 ```
 
-The layer manifest loads the release library from `target/release`; `RA_OVERLAY_METRICS_INTERVAL_MS` controls sampling cadence (100–60000 ms, default 1000). Set `RA_OVERLAY_TRACE=1` to write telemetry diagnostics to stderr. This overlay is distinct from MangoHud.
+The layer manifest loads `./libra_horus.so`; `RA_OVERLAY_METRICS_INTERVAL_MS` controls sampling cadence (100–60000 ms, default 1000). Set `RA_OVERLAY_TRACE=1` to write telemetry diagnostics to stderr. This overlay is distinct from MangoHud.
 
 ## DLSS on Proton
 
@@ -299,3 +299,58 @@ Use `--mouse-fix` only to enable the cursor-grab workaround. Set the Gamescope o
 `ra info` reports the Gamescope version, whether `nvidia-drm` modeset is enabled, and the detected monitor. Gamescope on NVIDIA needs driver 515.43.04 or newer and `nvidia-drm.modeset=1`.
 
 The default `fullscreen` mode has not been validated on real hardware. See [docs/measurements.md](docs/measurements.md) for how to compare the options before you choose one.
+
+## Installing on NixOS
+
+Ra is installed directly from this repository (`DiogoAlbq/Ra`) rather than from official `nixpkgs`.
+
+### Imperative (Flakes)
+
+```bash
+nix profile install github:DiogoAlbq/Ra/main#ra
+```
+
+### Declarative (Flakes)
+
+Add `ra` to your `flake.nix` inputs and import the NixOS or Home Manager module:
+
+```nix
+{
+  inputs.ra.url = "github:DiogoAlbq/Ra/main";
+
+  outputs = { self, nixpkgs, ra, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ra.nixosModules.default
+        {
+          programs.ra.enable = true;
+          # programs.ra.enableHorusOverlay = false; # optional experimental Vulkan HUD
+        }
+      ];
+    };
+  };
+}
+```
+
+For Home Manager, import `ra.homeManagerModules.default` and set `programs.ra.enable = true;`.
+
+### Without Flakes (`default.nix` and `nix/module.nix`)
+
+Imperative install from a local clone:
+
+```bash
+nix-env -if default.nix -A packages.ra
+```
+
+Declarative install using `nix/module.nix`:
+
+```nix
+{
+  imports = [ /path/to/Ra/nix/module.nix ];
+  programs.ra.enable = true;
+  # programs.ra.enableHorusOverlay = false;
+}
+```
+
+> **Note:** If you write a manual derivation using `builtins.fetchurl` / `pkgs.fetchurl` to fetch a single file (such as `bin/ra`), set `dontUnpack = true;` to avoid the `do not know how to unpack source archive` error.

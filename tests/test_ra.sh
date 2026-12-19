@@ -522,12 +522,12 @@ test_gpu_vendor_profiles_amd_and_intel() {
     assert_not_contains "$amd_output" "__GL_MaxFramesAllowed"
 
     mkdir -p "$TEST_ROOT/layer"
-    : > "$TEST_ROOT/layer/libra_overlay.so"
-    : > "$TEST_ROOT/layer/VkLayer_ra_overlay.json"
+    : > "$TEST_ROOT/layer/libra_horus.so"
+    : > "$TEST_ROOT/layer/VK_LAYER_RA_horus.json"
     local overlay_output
     overlay_output=$(RA_OVERLAY_LAYER_DIR="$TEST_ROOT/layer" \
         "$RA_BIN" --quality --overlay=native --dry-run -- echo test 2>&1) || return 1
-    assert_contains "$overlay_output" "VK_INSTANCE_LAYERS=VK_LAYER_RA_overlay"
+    assert_contains "$overlay_output" "VK_INSTANCE_LAYERS=VK_LAYER_RA_horus"
     assert_not_contains "$overlay_output" "PROTON_DLSS_INDICATOR"
 
     printf 'RA_GPU_VENDOR="amd"\nRA_DLSS_PRESET="preset_k"\n' > "$XDG_CONFIG_HOME/ra/ra.conf"
@@ -1863,8 +1863,8 @@ test_native_overlay_uses_installed_vulkan_layer() {
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local layer_dir="$TEST_ROOT/overlay"
     mkdir -p "$layer_dir"
-    : > "$layer_dir/libra_overlay.so"
-    : > "$layer_dir/VkLayer_ra_overlay.json"
+    : > "$layer_dir/libra_horus.so"
+    : > "$layer_dir/VK_LAYER_RA_horus.json"
 
     local output
     output=$(RA_OVERLAY_LAYER_DIR="$layer_dir" \
@@ -1872,7 +1872,7 @@ test_native_overlay_uses_installed_vulkan_layer() {
         VK_INSTANCE_LAYERS="VK_LAYER_OTHER" \
         "$RA_BIN" --auto --overlay=native --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "VK_LAYER_PATH=$layer_dir:/existing/layers"
-    assert_contains "$output" "VK_INSTANCE_LAYERS=VK_LAYER_OTHER:VK_LAYER_RA_overlay"
+    assert_contains "$output" "VK_INSTANCE_LAYERS=VK_LAYER_OTHER:VK_LAYER_RA_horus"
     assert_contains "$output" "DXVK_HUD="
     assert_contains "$output" "VKD3D_HUD="
     assert_not_contains "$output" "VKD3D_HUD=fps,memory,api"
@@ -1884,13 +1884,13 @@ test_native_overlay_uses_standard_layer_directory() {
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local layer_dir="$TEST_ROOT/data/vulkan/explicit_layer.d"
     mkdir -p "$layer_dir"
-    : > "$layer_dir/libra_overlay.so"
-    : > "$layer_dir/VkLayer_ra_overlay.json"
+    : > "$layer_dir/libra_horus.so"
+    : > "$layer_dir/VK_LAYER_RA_horus.json"
 
     local output
     output=$(XDG_DATA_HOME="$TEST_ROOT/data" \
         "$RA_BIN" --auto --overlay=native --dry-run -- echo test 2>&1) || return 1
-    assert_contains "$output" "VK_INSTANCE_LAYERS=VK_LAYER_RA_overlay"
+    assert_contains "$output" "VK_INSTANCE_LAYERS=VK_LAYER_RA_horus"
     assert_not_contains "$output" "VK_LAYER_PATH="
     assert_contains "$output" "DXVK_HUD="
     teardown_test_env
@@ -1901,14 +1901,14 @@ test_native_overlay_finds_home_layer_outside_custom_xdg_path() {
     create_mock_nvidia_smi "NVIDIA GeForce RTX 4080"
     local layer_dir="$HOME/.local/share/vulkan/explicit_layer.d"
     mkdir -p "$layer_dir"
-    : > "$layer_dir/libra_overlay.so"
-    : > "$layer_dir/VkLayer_ra_overlay.json"
+    : > "$layer_dir/libra_horus.so"
+    : > "$layer_dir/VK_LAYER_RA_horus.json"
 
     local output
     output=$(XDG_DATA_HOME="$TEST_ROOT/other-data" \
         "$RA_BIN" --auto --overlay=native --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "VK_LAYER_PATH=$layer_dir"
-    assert_contains "$output" "VK_INSTANCE_LAYERS=VK_LAYER_RA_overlay"
+    assert_contains "$output" "VK_INSTANCE_LAYERS=VK_LAYER_RA_horus"
     assert_contains "$output" "DXVK_HUD="
     teardown_test_env
 }
@@ -1995,12 +1995,12 @@ test_native_overlay_is_applied_inside_gamescope() {
     setup_test_env
     create_fake_gamescope "$TEST_ROOT/fakebin"
     mkdir -p "$TEST_ROOT/layer"
-    touch "$TEST_ROOT/layer/libra_overlay.so" "$TEST_ROOT/layer/VkLayer_ra_overlay.json"
+    touch "$TEST_ROOT/layer/libra_horus.so" "$TEST_ROOT/layer/VK_LAYER_RA_horus.json"
     local output
-    output=$(env VK_INSTANCE_LAYERS=VK_LAYER_RA_overlay RA_OVERLAY_LAYER_DIR="$TEST_ROOT/layer" PATH="$TEST_ROOT/fakebin:$PATH" \
+    output=$(env VK_INSTANCE_LAYERS=VK_LAYER_RA_horus RA_OVERLAY_LAYER_DIR="$TEST_ROOT/layer" PATH="$TEST_ROOT/fakebin:$PATH" \
         "$RA_BIN" --mouse-fix --overlay=native --dry-run -- echo test 2>&1) || return 1
     assert_contains "$output" "env -u VK_INSTANCE_LAYERS -u VK_LAYER_PATH gamescope -f --force-grab-cursor -- env -- VK_LAYER_PATH="
-    assert_contains "$output" "VK_INSTANCE_LAYERS=VK_LAYER_RA_overlay"
+    assert_contains "$output" "VK_INSTANCE_LAYERS=VK_LAYER_RA_horus"
     teardown_test_env
 }
 
